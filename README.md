@@ -50,6 +50,11 @@ when they roll such a tool out.
 - **Every search and page read is recorded**: who, which chat, query or URL, engine, result URLs, status
 - Private network addresses are never fetched (DNS checked and pinned, redirects re-checked); block list for domains
 
+**Speech**
+- **Dictation** (a microphone in the message box) and **answers read aloud** (a speaker under each answer; optionally every answer by itself)
+- Each is off, done by the browser itself (no setup; the computer's own voices, the browser's speech recognition), or done by a **speech service**: any OpenAI-compatible provider with `/audio/transcriptions` and `/audio/speech` (OpenAI, or Whisper and Kokoro/Piper on your own server through Speaches or LocalAI)
+- Through a speech service it is priced (per minute, per million characters), counts toward budgets and is recorded in the audit log; recordings are not stored
+
 **Usage, cost and budgets**
 - One record per model call: tokens (input, output, cache read and write), provider-side searches, cost, latency, status
 - Dashboards per day, person, model and group; CSV export; everyone sees their own usage

@@ -32,6 +32,49 @@ pub struct Settings {
     /// May people set a system prompt of their own per chat?
     pub allow_user_system_prompt: bool,
     pub web_search: WebSearch,
+    pub speech: Speech,
+}
+
+/// Dictation and reading aloud. Each is off, done by the person's browser (nothing passes
+/// through Agora), or done by a provider that copies OpenAI's audio API (metered and recorded).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Speech {
+    /// Dictation: `off`, `browser` (the browser's speech recognition: Chrome, Edge and Safari
+    /// send the audio to their maker) or `provider` (`POST /audio/transcriptions`).
+    pub input: String,
+    pub input_provider_id: Option<Uuid>,
+    /// `whisper-1`, `gpt-4o-mini-transcribe`, `Systran/faster-whisper-large-v3`, …
+    pub input_model: String,
+    /// USD per minute of audio
+    pub input_price_per_minute: f64,
+    /// Reading aloud: `off`, `browser` (the voices of the person's computer) or `provider`
+    /// (`POST /audio/speech`).
+    pub output: String,
+    pub output_provider_id: Option<Uuid>,
+    /// `tts-1`, `gpt-4o-mini-tts`, `kokoro`, …
+    pub output_model: String,
+    /// Voices people choose from; the first is used unless they picked another.
+    pub voices: Vec<String>,
+    /// USD per million characters read
+    pub output_price_per_million_chars: f64,
+}
+
+impl Default for Speech {
+    fn default() -> Self {
+        Speech {
+            input: "off".into(),
+            input_provider_id: None,
+            input_model: String::new(),
+            input_price_per_minute: 0.0,
+            // the computer's own voices: nothing leaves it
+            output: "browser".into(),
+            output_provider_id: None,
+            output_model: String::new(),
+            voices: vec![],
+            output_price_per_million_chars: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +113,7 @@ impl Default for Settings {
             notice: None,
             allow_user_system_prompt: true,
             web_search: WebSearch::default(),
+            speech: Speech::default(),
         }
     }
 }

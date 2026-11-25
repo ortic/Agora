@@ -175,6 +175,35 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Open: credentials are the organization's, not per person (no OAuth per user); approval and
   stop only reach the replica running the answer; the desktop app doesn't send `mcp` yet
 
+### Speech: dictation and reading aloud (2026-11-25)
+- `settings.speech`: `input` and `output` are each `off`, `browser` or `provider`; defaults: no
+  dictation, reading aloud by the browser. A provider is an OpenAI-compatible one from
+  `providers` (it needs no chat models), with a model, voices, and prices per minute of audio and
+  per million characters. No migration: it is part of the settings row
+- `routes/speech.rs`: `POST /api/speech/transcriptions` (the recording as the body, up to 25 MB;
+  sent on as multipart to `{base}/audio/transcriptions`) and `POST /api/speech/audio` (up to 4096
+  characters to `{base}/audio/speech`, the audio streamed back). Only the organization's voices;
+  an unknown one becomes the first
+- Usage: `usage::record_speech` writes `usage_events` without a model row (sources
+  `transcription` and `speech`); the length of a recording is the service's figure, else the
+  recorder's, capped by the bytes. Speech doesn't count toward the requests-per-minute limit of
+  messages; it has its own (90 per minute) and the budget check. Audit: `speech.transcribed`
+  (the text only with `auditContent: full`) and `speech.read`
+- Web: `speech.ts` (recorder with MediaRecorder or the browser's `SpeechRecognition`; reading
+  with `speechSynthesis`, local voices only, or audio from the server in pieces cut at sentence
+  ends, the next fetched while one plays; markdown reduced to what is worth hearing, code blocks
+  left out). Microphone in the message box, speaker under answers, Settings & usage → Speech
+  (language, voice, read every answer, send dictation right away; kept in the browser),
+  Administration → Settings → Speech, help for both. CSP: `media-src 'self' blob:`
+- Verified with a mock speech service: both endpoints, the limits and refusals, usage rows and
+  audit events, the chain; in Chromium with a fake microphone: dictate, discard, read, stop, read
+  every answer, the voice choice; the browser's own speech with stand-ins for its recognizer and
+  voices (headless Chromium has neither); no console errors
+- Not verified: a real speech service (OpenAI, Speaches), a real browser recognizer and real
+  system voices, Safari (records MP4)
+- Open: the desktop app has no speech; the OpenAI-compatible API has no `/v1/audio/*`; with the
+  browser's recognition nothing is metered or recorded; docs/agora-help.pdf not regenerated
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

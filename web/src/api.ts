@@ -102,6 +102,8 @@ export interface Me {
   allowUserSystemPrompt: boolean
   /** may sign in with Agora Desktop */
   desktop: boolean
+  /** dictation and reading aloud: off, by the browser itself, or by the organization's speech service */
+  speech: { input: 'off' | 'browser' | 'provider'; output: 'off' | 'browser' | 'provider'; voices: string[] }
 }
 
 export const canAdmin = (u?: User | null) => u?.role === 'owner' || u?.role === 'admin'

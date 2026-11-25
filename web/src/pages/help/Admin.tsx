@@ -225,6 +225,24 @@ export function Sources() {
           <li>Every search and page read is recorded under <Link to="/admin/web">Web activity</Link>: who, in which chat, the query or address, the results.</li>
         </ul>
       </Section>
+      <Section id="speech" title="Speech: dictation and reading aloud">
+        <p>Set up under <Link to="/admin/settings">Settings</Link>, each of the two on its own. People get a microphone in the message box and a speaker under every answer.</p>
+        <Options
+          head={['Choice', 'What it means']}
+          rows={[
+            ['Off', 'The button isn’t shown.'],
+            ['The browser', <>Nothing to set up and no cost. <b>Reading aloud</b> uses the voices of the person's computer, and nothing leaves it. <b>Dictation</b> uses the browser's speech recognition: Chrome sends the audio to Google, Edge to Microsoft, Safari to Apple; Firefox has none. Agora sees nothing of it, so it is neither metered nor recorded (the message that is sent afterwards is, like any other).</>],
+            ['A speech service', <>An OpenAI-compatible provider you connect under <Link to="/admin/models">Models</Link>: OpenAI (<code>whisper-1</code>, <code>gpt-4o-mini-transcribe</code>; <code>tts-1</code>, <code>gpt-4o-mini-tts</code>), or a server in your own network such as Speaches or LocalAI (Whisper for dictation, Kokoro or Piper for voices). The audio and the text pass through this server.</>],
+          ]}
+        />
+        <ul>
+          <li><b>Cost:</b> enter the price per minute of audio and per million characters read. Each request is a line under <Link to="/admin/usage">Usage</Link> and counts toward the person's budget; with a used-up budget, speech is refused like messages are.</li>
+          <li><b>Records:</b> with a speech service, the audit log has <code>speech.transcribed</code> (length, and the text if the log keeps texts) and <code>speech.read</code> (the answer, the voice, the number of characters). Recordings are not stored.</li>
+          <li><b>Voices:</b> list the ones people may choose, as the service names them. People pick theirs under Settings &amp; usage.</li>
+          <li>The microphone needs <code>https</code> (or <code>localhost</code>): browsers refuse it on plain <code>http</code>.</li>
+          <li>The default is reading aloud by the browser and no dictation.</li>
+        </ul>
+      </Section>
       <Section title="Knowledge sources (WikiCraft)">
         <ol>
           <li><Link to="/admin/settings">Settings</Link> → Knowledge sources → add the wiki's address and a line on what is in it.</li>

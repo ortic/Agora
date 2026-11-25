@@ -27,7 +27,7 @@ export function HelpPage({ me }: { me: Me }) {
     { slug: 'models', title: 'Ways to run models', admin: true, body: <Models admin={canAdmin(me.user)} /> },
     { slug: 'sign-in', title: 'Accounts and single sign-on', admin: true, body: <SignIn /> },
     { slug: 'access', title: 'Groups, access and budgets', admin: true, body: <Access /> },
-    { slug: 'sources', title: 'Web search and knowledge', admin: true, body: <Sources /> },
+    { slug: 'sources', title: 'Web search, knowledge and speech', admin: true, body: <Sources /> },
     { slug: 'mcp', title: 'Tools of your services (MCP)', admin: true, body: <McpServers /> },
     { slug: 'audit', title: 'Audit and retention', admin: true, body: <Audit /> },
     { slug: 'desktop', title: 'Agora Desktop: grants and control', admin: true, body: <DesktopAdmin /> },

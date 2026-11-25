@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Trash2 } from 'lucide-react'
 import { type Device } from '../api'
 import { ago, api, num, usd, type Budget, type Me } from '../api'
 import { applyTheme, Bars, CopyButton, Dialog, ErrorText, getTheme, Meter, type Theme } from '../ui'
 import { Connections } from '../components/Connections'
+import { LANGUAGES, getSpeechPrefs, localVoices, read, setSpeechPrefs, stopReading, useReading } from '../speech'
 
 interface MyUsage {
   budget: Budget
@@ -90,6 +91,8 @@ export function SettingsPage({ me }: { me: Me }) {
         <Devices show={me.desktop} />
 
         <Tokens />
+
+        <SpeechSettings me={me} />
 
         <h2>Appearance</h2>
         <div className="row">
@@ -260,6 +263,81 @@ function Tokens() {
             <button className="btn primary" onClick={() => setCreated(null)}>Done</button>
           </div>
         </Dialog>
+      )}
+    </>
+  )
+}
+
+/** Dictation and reading aloud: the person's own choices, kept in this browser. */
+function SpeechSettings({ me }: { me: Me }) {
+  const { input, output } = me.speech
+  const [prefs, setPrefs] = useState(getSpeechPrefs())
+  const change = (p: Parameters<typeof setSpeechPrefs>[0]) => setPrefs(setSpeechPrefs(p))
+  // the computer's voices arrive after the page
+  const [own, setOwn] = useState<SpeechSynthesisVoice[]>(localVoices())
+  useEffect(() => {
+    if (output !== 'browser' || !('speechSynthesis' in window)) return
+    const load = () => setOwn(localVoices())
+    load()
+    window.speechSynthesis.addEventListener('voiceschanged', load)
+    return () => window.speechSynthesis.removeEventListener('voiceschanged', load)
+  }, [output])
+  const reading = useReading()
+  useEffect(() => stopReading, [])
+  if (input === 'off' && output === 'off') return null
+  const sample = (prefs.language ?? navigator.language).startsWith('de') ? 'So klingen die Antworten, wenn sie vorgelesen werden.' : 'This is how answers sound when they are read aloud.'
+  const testing = reading.id === 'sample'
+  return (
+    <>
+      <h2>Speech</h2>
+      <p className="muted" style={{ marginTop: -4 }}>
+        {input === 'off' ? 'Answers can be read aloud: the speaker under an answer.' : output === 'off' ? 'You can dictate messages: the microphone in the message box.' : 'Dictate messages with the microphone in the message box; the speaker under an answer reads it aloud.'}
+        {input === 'browser' && ' Your browser recognizes the speech; depending on the browser, the audio goes to its maker for that.'}
+      </p>
+      <div className="two-col">
+        <label className="field">
+          <span>Language you speak and listen in</span>
+          <select className="input" value={prefs.language ?? ''} onChange={(e) => change({ language: e.target.value || null })}>
+            <option value="">{input === 'provider' ? 'Recognized automatically' : `The browser's (${navigator.language})`}</option>
+            {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+          </select>
+        </label>
+        {output !== 'off' && (
+          <label className="field">
+            <span>Voice</span>
+            {output === 'provider' ? (
+              <select className="input" value={prefs.voice ?? ''} onChange={(e) => change({ voice: e.target.value || null })}>
+                {me.speech.voices.map((v, i) => <option key={v} value={i === 0 ? '' : v}>{v}</option>)}
+              </select>
+            ) : (
+              <select className="input" value={prefs.browserVoice ?? ''} onChange={(e) => change({ browserVoice: e.target.value || null })}>
+                <option value="">Fitting the language</option>
+                {own.map((v) => <option key={v.name} value={v.name}>{v.name} ({v.lang})</option>)}
+              </select>
+            )}
+            {output === 'browser' && own.length === 0 && <div className="hint">This browser has no voices of its own. Install one in your system's settings.</div>}
+          </label>
+        )}
+      </div>
+      {output !== 'off' && (
+        <label className="check">
+          <input type="checkbox" checked={prefs.autoRead} onChange={(e) => change({ autoRead: e.target.checked })} />
+          Read every answer aloud when it is finished
+        </label>
+      )}
+      {input !== 'off' && (
+        <label className="check">
+          <input type="checkbox" checked={prefs.autoSend} onChange={(e) => change({ autoSend: e.target.checked })} />
+          Send what I dictate right away, without checking the text first
+        </label>
+      )}
+      {output !== 'off' && (
+        <div className="row" style={{ marginTop: 4 }}>
+          <button className="btn small" onClick={() => (testing && reading.state !== 'idle' ? stopReading() : read(output, 'sample', sample, null))}>
+            {testing && reading.state !== 'idle' ? 'Stop' : 'Listen to the voice'}
+          </button>
+          {testing && reading.error && <span className="error-text" style={{ fontSize: 13 }}>{reading.error}</span>}
+        </div>
       )}
     </>
   )

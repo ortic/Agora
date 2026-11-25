@@ -27,7 +27,25 @@ interface OrgSettings {
     blockedDomains: string[]
     maxToolCalls: number
   }
+  speech: {
+    input: 'off' | 'browser' | 'provider'
+    inputProviderId: string | null
+    inputModel: string
+    inputPricePerMinute: number
+    output: 'off' | 'browser' | 'provider'
+    outputProviderId: string | null
+    outputModel: string
+    voices: string[]
+    outputPricePerMillionChars: number
+  }
   authProviders: { id: string; name: string; type: string }[]
+}
+
+interface ProviderRow {
+  id: string
+  name: string
+  kind: string
+  enabled: boolean
 }
 
 export function SettingsAdmin() {
@@ -35,21 +53,30 @@ export function SettingsAdmin() {
   const loaded = useQuery({ queryKey: ['admin-settings'], queryFn: () => api.get<OrgSettings>('/admin/settings') })
   const models = useQuery({ queryKey: ['models'], queryFn: () => api.get<ModelInfo[]>('/models') })
   const [s, setS] = useState<OrgSettings | null>(null)
+  const providers = useQuery({ queryKey: ['admin-providers'], queryFn: () => api.get<ProviderRow[]>('/admin/providers') })
+  const speechProviders = (providers.data ?? []).filter((p) => p.kind === 'openai')
   const [blocked, setBlocked] = useState('')
+  const [voices, setVoices] = useState('')
   const [saved, setSaved] = useState(false)
   useEffect(() => {
     if (loaded.data && !s) {
       setS(loaded.data)
       setBlocked(loaded.data.webSearch.blockedDomains.join('\n'))
+      setVoices(loaded.data.speech.voices.join(', '))
     }
   }, [loaded.data, s])
   const save = useMutation({
     mutationFn: () => {
       const { authProviders: _, ...rest } = s!
-      return api.put<OrgSettings>('/admin/settings', { ...rest, webSearch: { ...rest.webSearch, blockedDomains: blocked.split(/[\s,]+/).filter(Boolean) } })
+      return api.put<OrgSettings>('/admin/settings', {
+        ...rest,
+        webSearch: { ...rest.webSearch, blockedDomains: blocked.split(/[\s,]+/).filter(Boolean) },
+        speech: { ...rest.speech, voices: voices.split(/[\n,]+/).map((v) => v.trim()).filter(Boolean) },
+      })
     },
     onSuccess: (r) => {
       setS({ ...s!, ...r, authProviders: s!.authProviders, webSearch: { ...r.webSearch, apiKey: undefined } })
+      setVoices(r.speech.voices.join(', '))
       setSaved(true)
       setTimeout(() => setSaved(false), 2500)
       qc.invalidateQueries({ queryKey: ['me'] })
@@ -60,6 +87,14 @@ export function SettingsAdmin() {
   const ws = s.webSearch
   const setWs = (p: Partial<OrgSettings['webSearch']>) => setS({ ...s, webSearch: { ...ws, ...p } })
   const numOrNull = (v: string) => (v.trim() === '' ? null : Number(v))
+  const sp = s.speech
+  const setSp = (p: Partial<OrgSettings['speech']>) => setS({ ...s, speech: { ...sp, ...p } })
+  const providerSelect = (value: string | null, onChange: (id: string | null) => void) => (
+    <select className="input" value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+      <option value="">Choose…</option>
+      {speechProviders.map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? '' : ' (off)'}</option>)}
+    </select>
+  )
   return (
     <div style={{ maxWidth: 760 }}>
       <h2 style={{ marginTop: 0 }}>General</h2>
@@ -156,6 +191,74 @@ export function SettingsAdmin() {
         <span>Blocked domains</span>
         <textarea className="input mono" rows={3} value={blocked} onChange={(e) => setBlocked(e.target.value)} placeholder={'one per line, subdomains included\nexample.com'} />
       </label>
+
+      <h2>Speech</h2>
+      <label className="field">
+        <span>Dictation (the microphone in the message box)</span>
+        <select className="input" value={sp.input} onChange={(e) => setSp({ input: e.target.value as 'off' })}>
+          <option value="off">Off</option>
+          <option value="browser">The browser's speech recognition</option>
+          <option value="provider">A speech service (through this server)</option>
+        </select>
+        {sp.input === 'browser' && (
+          <div className="hint">No setup and no cost, but Chrome, Edge and Safari send the audio to Google, Microsoft or Apple, and Agora records nothing of it. Firefox can't do it.</div>
+        )}
+        {sp.input === 'provider' && <div className="hint">The recording goes to the provider you choose. It counts toward budgets and is recorded in the audit log.</div>}
+      </label>
+      {sp.input === 'provider' && (
+        <div className="two-col">
+          <label className="field">
+            <span>Provider</span>
+            {providerSelect(sp.inputProviderId, (id) => setSp({ inputProviderId: id }))}
+            <div className="hint">An OpenAI-compatible one with <code>/audio/transcriptions</code>: OpenAI, or a Whisper server of your own (Speaches, LocalAI, vLLM).</div>
+          </label>
+          <label className="field">
+            <span>Speech-to-text model</span>
+            <input className="input mono" value={sp.inputModel} onChange={(e) => setSp({ inputModel: e.target.value })} placeholder="whisper-1" />
+          </label>
+          <label className="field">
+            <span>Price per minute of audio (USD)</span>
+            <input className="input" inputMode="decimal" value={sp.inputPricePerMinute} onChange={(e) => setSp({ inputPricePerMinute: Number(e.target.value) || 0 })} />
+            <div className="hint">OpenAI's whisper-1: 0.006. Your own server: 0.</div>
+          </label>
+        </div>
+      )}
+      <label className="field">
+        <span>Reading answers aloud</span>
+        <select className="input" value={sp.output} onChange={(e) => setSp({ output: e.target.value as 'off' })}>
+          <option value="off">Off</option>
+          <option value="browser">The voices of each person's computer</option>
+          <option value="provider">A speech service (through this server)</option>
+        </select>
+        {sp.output === 'browser' && <div className="hint">No setup and no cost, and nothing leaves the person's computer. The voices are the system's: plainer than a speech service's.</div>}
+        {sp.output === 'provider' && <div className="hint">The text of the answer goes to the provider you choose. It counts toward budgets and is recorded in the audit log.</div>}
+      </label>
+      {sp.output === 'provider' && (
+        <div className="two-col">
+          <label className="field">
+            <span>Provider</span>
+            {providerSelect(sp.outputProviderId, (id) => setSp({ outputProviderId: id }))}
+            <div className="hint">An OpenAI-compatible one with <code>/audio/speech</code>: OpenAI, or your own (Speaches, Kokoro-FastAPI, LocalAI).</div>
+          </label>
+          <label className="field">
+            <span>Text-to-speech model</span>
+            <input className="input mono" value={sp.outputModel} onChange={(e) => setSp({ outputModel: e.target.value })} placeholder="tts-1" />
+          </label>
+          <label className="field">
+            <span>Voices people can choose</span>
+            <input className="input mono" value={voices} onChange={(e) => setVoices(e.target.value)} placeholder="alloy, nova, onyx" />
+            <div className="hint">Separated by commas, as the service names them. The first is the one people start with.</div>
+          </label>
+          <label className="field">
+            <span>Price per million characters (USD)</span>
+            <input className="input" inputMode="decimal" value={sp.outputPricePerMillionChars} onChange={(e) => setSp({ outputPricePerMillionChars: Number(e.target.value) || 0 })} />
+            <div className="hint">OpenAI's tts-1: 15. Your own server: 0.</div>
+          </label>
+        </div>
+      )}
+      {(sp.input === 'provider' || sp.output === 'provider') && speechProviders.length === 0 && providers.isSuccess && (
+        <div className="banner">No OpenAI-compatible provider is connected yet. Connect the speech service under Models → Connect a provider; it needs no chat models.</div>
+      )}
 
       <ConnectorsAdmin />
 

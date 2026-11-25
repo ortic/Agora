@@ -13,6 +13,9 @@ import {
   ChevronRight,
   FileText,
   Globe,
+  Mic,
+  Check,
+  Volume2,
   Pencil,
   Plug,
   RefreshCw,
@@ -27,6 +30,7 @@ import {
 } from 'lucide-react'
 import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type ToolPart, type AttachmentIn } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
+import { dictationProblem, getSpeechPrefs, read, stopReading, useDictation, useReading, type SpeechMode } from '../speech'
 
 interface ChatData {
   chat: Chat
@@ -165,8 +169,14 @@ export function ChatPage({ me }: { me: Me }) {
           return ms
       }
     })
-    if (ev.type === 'done') qc.invalidateQueries({ queryKey: ['chats'] })
-  }, [qc])
+    if (ev.type === 'done') {
+      qc.invalidateQueries({ queryKey: ['chats'] })
+      if (ev.message.status === 'complete' && ev.message.content && me.speech.output !== 'off' && getSpeechPrefs().autoRead) read(me.speech.output, ev.message.id, ev.message.content)
+    }
+  }, [qc, me.speech.output])
+
+  // reading stops with the chat it belongs to
+  useEffect(() => stopReading, [id])
 
   async function run(path: string, body: unknown | undefined, knownId?: string) {
     const target = { current: knownId ?? null }
@@ -360,6 +370,7 @@ export function ChatPage({ me }: { me: Me }) {
                     siblings={siblings}
                     onSwitch={switchBranch}
                     streaming={m.id === streamingId || m.status === 'streaming'}
+                    speech={me.speech.output}
                     canRegenerate={!busy && m.id === lastId}
                     onRegenerate={() => {
                       stick.current = true
@@ -525,6 +536,19 @@ function Composer(props: {
     setText('')
     setFiles([])
   }
+  const speech = props.me.speech.input
+  const dictation = useDictation(speech, (said) => {
+    const whole = text.trim() ? `${text.replace(/\s+$/, '')} ${said}` : said
+    if (getSpeechPrefs().autoSend && !props.busy && props.model) {
+      props.onSend(whole, files)
+      setText('')
+      setFiles([])
+    } else {
+      setText(whole)
+      ta.current?.focus()
+    }
+  })
+  const micProblem = speech === 'off' ? null : dictationProblem(speech)
   return (
     <div>
       <div
@@ -571,6 +595,22 @@ function Composer(props: {
             }
           }}
         />
+        {(dictation.state !== 'idle' || dictation.error) && (
+          <div className="dictation" role="status">
+            {dictation.state === 'recording' && (
+              <>
+                <span className="rec-dot" /> Listening… {Math.floor(dictation.seconds / 60)}:{String(Math.floor(dictation.seconds % 60)).padStart(2, '0')}
+                {dictation.heard && <span className="heard">{dictation.heard.length > 90 ? `…${dictation.heard.slice(-90)}` : dictation.heard}</span>}
+              </>
+            )}
+            {dictation.state === 'working' && (
+              <>
+                <span className="spinner" /> Writing down what you said…
+              </>
+            )}
+            {dictation.state === 'idle' && dictation.error && <span className="error-text">{dictation.error}</span>}
+          </div>
+        )}
         <div className="bar">
           <input
             ref={picker}
@@ -639,6 +679,27 @@ function Composer(props: {
             </select>
           )}
           <div className="grow" />
+          {speech !== 'off' && dictation.state === 'recording' && (
+            <button className="icon-btn" onClick={dictation.cancel} title="Discard the recording" aria-label="Discard the recording">
+              <X size={17} />
+            </button>
+          )}
+          {speech !== 'off' &&
+            (dictation.state === 'recording' ? (
+              <button className="mic-btn on" onClick={dictation.finish} title="Done: write it down" aria-label="Finish dictating">
+                <Check size={17} />
+              </button>
+            ) : (
+              <button
+                className="mic-btn"
+                onClick={dictation.start}
+                disabled={!!micProblem || dictation.state === 'working'}
+                title={micProblem ?? (speech === 'browser' ? 'Dictate (your browser recognizes the speech)' : 'Dictate')}
+                aria-label="Dictate"
+              >
+                <Mic size={17} />
+              </button>
+            ))}
           {props.busy ? (
             <button className="send-btn" onClick={props.onStop} title="Stop" aria-label="Stop">
               <Square size={14} fill="currentColor" />
@@ -725,8 +786,10 @@ function UserMessage({ m, siblings, onSwitch, onEdit, busy }: { m: Message; sibl
   )
 }
 
-function AssistantMessage(props: { m: Message; modelName?: string; siblings: Message[]; onSwitch: (m: Message) => void; streaming: boolean; canRegenerate: boolean; onRegenerate: () => void }) {
+function AssistantMessage(props: { m: Message; modelName?: string; siblings: Message[]; onSwitch: (m: Message) => void; streaming: boolean; speech: SpeechMode; canRegenerate: boolean; onRegenerate: () => void }) {
   const { m, streaming } = props
+  const reading = useReading()
+  const mine = reading.id === m.id
   const waiting = streaming && !m.content && m.parts.length === 0
   return (
     <div className="msg assistant">
@@ -758,6 +821,17 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
         <div className="tools">
           <BranchNav m={m} siblings={props.siblings} onSwitch={props.onSwitch} />
           {m.content && <CopyButton text={m.content} />}
+          {m.content && props.speech !== 'off' && (
+            mine && reading.state !== 'idle' ? (
+              <button className="icon-btn" title="Stop reading" aria-label="Stop reading" onClick={stopReading}>
+                {reading.state === 'loading' ? <span className="spinner" /> : <Square size={13} fill="currentColor" />}
+              </button>
+            ) : (
+              <button className="icon-btn" title="Read aloud" aria-label="Read aloud" onClick={() => read(props.speech, m.id, m.content)}>
+                <Volume2 size={15} />
+              </button>
+            )
+          )}
           {props.canRegenerate && (
             <button className="icon-btn" title="Answer again" aria-label="Answer again" onClick={props.onRegenerate}>
               <RefreshCw size={15} />
@@ -769,6 +843,7 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
               {m.durationMs ? ` · ${(m.durationMs / 1000).toFixed(1)} s` : ''}
             </span>
           )}
+          {mine && reading.error && <span className="error-text" style={{ fontSize: 13, marginLeft: 6 }}>{reading.error}</span>}
         </div>
       )}
     </div>

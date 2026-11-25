@@ -664,6 +664,7 @@ pub async fn put_settings(State(state): State<AppState>, AdminUser(admin): Admin
     if !matches!(s.web_search.engine.as_str(), "none" | "searxng" | "brave" | "serper" | "tavily") {
         return Err(ApiError::bad("the web search engine must be none, searxng, brave, serper or tavily"));
     }
+    check_speech(&state, &mut s.speech).await?;
     s.web_search.max_results = s.web_search.max_results.clamp(1, 20);
     s.web_search.max_tool_calls = s.web_search.max_tool_calls.clamp(1, 30);
     crate::settings::save(&state, &s).await?;
@@ -679,6 +680,55 @@ pub async fn put_settings(State(state): State<AppState>, AdminUser(admin): Admin
         audit::log(&state, Some(&admin), Some(&client), "settings.updated", None, Value::Object(diff)).await;
     }
     Ok(Json(settings_json(&s)))
+}
+
+/// Speech services must be OpenAI-compatible providers; a service that is chosen needs a model
+/// (and voices, for reading aloud).
+async fn check_speech(state: &AppState, sp: &mut crate::settings::Speech) -> ApiResult<()> {
+    sp.input_model = sp.input_model.trim().to_string();
+    sp.output_model = sp.output_model.trim().to_string();
+    let mut voices: Vec<String> = Vec::new();
+    for v in sp.voices.iter().map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        if v.len() > 100 {
+            return Err(ApiError::bad("a voice's name is at most 100 characters long"));
+        }
+        if !voices.iter().any(|o| o == v) {
+            voices.push(v.to_string());
+        }
+    }
+    sp.voices = voices.into_iter().take(50).collect();
+    for mode in [&sp.input, &sp.output] {
+        if !matches!(mode.as_str(), "off" | "browser" | "provider") {
+            return Err(ApiError::bad("speech is off, browser or provider"));
+        }
+    }
+    for (on, id, what) in [(sp.input == "provider", sp.input_provider_id, "dictation"), (sp.output == "provider", sp.output_provider_id, "reading aloud")] {
+        if !on {
+            continue;
+        }
+        let Some(id) = id else { return Err(ApiError::bad(format!("choose the provider for {what}"))) };
+        let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM providers WHERE id = $1").bind(id).fetch_optional(&state.db).await?;
+        match kind.as_deref() {
+            Some("openai") => {}
+            Some(_) => return Err(ApiError::bad(format!("the provider for {what} must be an OpenAI-compatible one"))),
+            None => return Err(ApiError::bad(format!("the provider for {what} doesn't exist"))),
+        }
+    }
+    if sp.input == "provider" && sp.input_model.is_empty() {
+        return Err(ApiError::bad("dictation needs the name of a speech-to-text model"));
+    }
+    if sp.output == "provider" && sp.output_model.is_empty() {
+        return Err(ApiError::bad("reading aloud needs the name of a text-to-speech model"));
+    }
+    if sp.output == "provider" && sp.voices.is_empty() {
+        return Err(ApiError::bad("reading aloud needs at least one voice"));
+    }
+    for price in [&mut sp.input_price_per_minute, &mut sp.output_price_per_million_chars] {
+        if !price.is_finite() || *price < 0.0 {
+            return Err(ApiError::bad("a price can't be negative"));
+        }
+    }
+    Ok(())
 }
 
 // ---- audit log ---------------------------------------------------------------------------

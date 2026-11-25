@@ -241,6 +241,16 @@ details.tool > summary::-webkit-details-marker { display: none; }
   width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; cursor: pointer;
 }
 .send-btn:disabled { background: var(--border-strong); cursor: default; }
+.mic-btn {
+  width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--bg); color: var(--text-soft);
+  display: grid; place-items: center; cursor: pointer;
+}
+.mic-btn:hover { background: var(--bg-hover); color: var(--text); }
+.mic-btn.on { background: var(--danger); border-color: var(--danger); color: #fff; }
+.mic-btn:disabled { opacity: 0.45; cursor: default; }
+.dictation { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-soft); padding: 4px 0 2px; min-width: 0; }
+.dictation .heard { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); flex: none; animation: blink 1.2s step-end infinite; }
 .notice { max-width: 820px; margin: 6px auto 0; font-size: 12px; color: var(--text-faint); text-align: center; }
 .empty-state { flex: 1; display: grid; place-items: center; padding: 20px; }
 .empty-state .inner { max-width: 640px; text-align: center; }

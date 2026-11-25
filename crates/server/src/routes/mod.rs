@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod mcp;
 pub mod openai_api;
 pub mod projects;
+pub mod speech;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -14,7 +15,7 @@ use axum::routing::{delete, get, patch, post};
 use crate::app::AppState;
 
 /// Content-Security-Policy for the app.
-pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; \
+pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; \
                        connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 pub fn api() -> Router<AppState> {
@@ -39,6 +40,9 @@ pub fn api() -> Router<AppState> {
         .route("/messages/{id}/stream", get(chats::follow))
         .route("/messages/{id}/stop", post(chats::stop))
         .route("/attachments/{id}", get(chats::attachment))
+        // speech: dictation and answers read aloud
+        .route("/speech/transcriptions", post(speech::transcribe))
+        .route("/speech/audio", post(speech::speak))
         // projects: chats that belong together, with instructions and files
         .route("/projects", get(projects::list).post(projects::create))
         .route("/projects/{id}", get(projects::get).patch(projects::update).delete(projects::delete))

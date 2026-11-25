@@ -153,6 +153,7 @@ pub async fn me(State(state): State<AppState>, MaybeUser(user): MaybeUser) -> Ap
         "webSearch": web,
         "defaultModelId": s.default_model_id,
         "allowUserSystemPrompt": s.allow_user_system_prompt,
+        "speech": { "input": s.speech.input, "output": s.speech.output, "voices": if s.speech.output == "provider" { s.speech.voices.clone() } else { vec![] } },
         "desktop": match &user {
             Some(u) => crate::desktop::may_use_desktop(&state, u.id).await,
             None => false,

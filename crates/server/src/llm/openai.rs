@@ -272,6 +272,66 @@ pub async fn list_models(http: &reqwest::Client, ep: &Endpoint) -> Result<Vec<Di
     Ok(out)
 }
 
+/// What a speech-to-text service heard.
+#[derive(Debug, Clone, Default)]
+pub struct Transcript {
+    pub text: String,
+    /// length of the audio, when the service says it
+    pub seconds: Option<f64>,
+    /// tokens, for services that count them
+    pub usage: Usage,
+}
+
+/// Speech to text (`POST {base}/audio/transcriptions`): OpenAI, and servers that copy it
+/// (Speaches / faster-whisper, LocalAI, vLLM, Groq, …).
+pub async fn transcribe(
+    http: &reqwest::Client,
+    ep: &Endpoint,
+    model: &str,
+    audio: bytes::Bytes,
+    media_type: &str,
+    file_name: &str,
+    language: Option<&str>,
+) -> Result<Transcript, LlmError> {
+    reqwest::multipart::Part::bytes(Vec::new()).mime_str(media_type).map_err(|_| LlmError::Http("the recording's type isn't valid".into()))?;
+    let resp = super::send(
+        || {
+            let len = audio.len() as u64;
+            let file = reqwest::multipart::Part::stream_with_length(audio.clone(), len).file_name(file_name.to_string()).mime_str(media_type).expect("checked");
+            let mut form = reqwest::multipart::Form::new().part("file", file).text("model", model.to_string()).text("response_format", "json");
+            if let Some(l) = language {
+                form = form.text("language", l.to_string());
+            }
+            request(http, ep, reqwest::Method::POST, "/audio/transcriptions").multipart(form)
+        },
+        &CancellationToken::new(),
+        ep.timeout_secs,
+    )
+    .await?;
+    let v: Value = resp.json().await.map_err(|e| LlmError::Http(format!("the speech service's answer can't be read: {e}")))?;
+    let Some(text) = v["text"].as_str() else {
+        return Err(LlmError::Http("the speech service's answer has no text".into()));
+    };
+    let u = &v["usage"];
+    Ok(Transcript {
+        text: text.trim().to_string(),
+        seconds: u["seconds"].as_f64().or(v["duration"].as_f64()),
+        usage: Usage { input: u["input_tokens"].as_i64().unwrap_or(0), output: u["output_tokens"].as_i64().unwrap_or(0), ..Default::default() },
+    })
+}
+
+/// Text to speech (`POST {base}/audio/speech`), as MP3. The answer's body is the audio.
+pub async fn speak(http: &reqwest::Client, ep: &Endpoint, model: &str, voice: &str, text: &str) -> Result<reqwest::Response, LlmError> {
+    let body =
+        serde_json::to_vec(&json!({ "model": model, "voice": voice, "input": text, "response_format": "mp3" })).map_err(|e| LlmError::Http(e.to_string()))?;
+    super::send(
+        || request(http, ep, reqwest::Method::POST, "/audio/speech").header("content-type", "application/json").body(body.clone()),
+        &CancellationToken::new(),
+        ep.timeout_secs,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
