@@ -631,9 +631,10 @@ function Composer(props: {
             className="toggle"
             disabled={!sees}
             title={sees ? 'Attach images or PDFs (or drop or paste them)' : "This model can't read images or PDFs"}
+            aria-label="Attach"
             onClick={() => picker.current?.click()}
           >
-            <Paperclip size={14} /> Attach
+            <Paperclip size={14} /> <span className="label">Attach</span>
           </button>
           <button
             className={`toggle${props.webSearch && canSearch ? ' on' : ''}`}
@@ -642,7 +643,7 @@ function Composer(props: {
             aria-pressed={props.webSearch && canSearch}
             onClick={() => props.setWebSearch(!props.webSearch)}
           >
-            <Globe size={14} /> Web search
+            <Globe size={14} /> <span className="label">Web search</span>
           </button>
           {props.sources.length > 0 && (
             <button
@@ -652,7 +653,7 @@ function Composer(props: {
               aria-pressed={props.knowledge}
               onClick={() => props.setKnowledge(!props.knowledge)}
             >
-              <BookOpen size={14} /> {props.sources.length === 1 ? props.sources[0] : 'Knowledge'}
+              <BookOpen size={14} /> <span className="label">{props.sources.length === 1 ? props.sources[0] : 'Knowledge'}</span>
             </button>
           )}
           {props.servers.length > 0 && (
@@ -663,7 +664,7 @@ function Composer(props: {
               aria-pressed={props.mcp}
               onClick={() => props.setMcp(!props.mcp)}
             >
-              <Wrench size={14} /> {props.servers.length === 1 ? props.servers[0] : 'Tools'}
+              <Wrench size={14} /> <span className="label">{props.servers.length === 1 ? props.servers[0] : 'Tools'}</span>
             </button>
           )}
           {props.cloudAvailable && (
@@ -678,7 +679,7 @@ function Composer(props: {
               aria-pressed={props.cloud}
               onClick={() => props.setCloud(!props.cloud)}
             >
-              <Server size={14} /> Server
+              <Server size={14} /> <span className="label">Server</span>
             </button>
           )}
           {props.effortShown && (
