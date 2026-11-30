@@ -12,6 +12,7 @@
 //! VMs run on the replica that started them (QEMU keeps running across restarts of Agora,
 //! which connects to them again at start-up).
 
+pub mod auto;
 pub mod collect;
 pub mod iso;
 pub mod ports;
@@ -60,6 +61,9 @@ pub struct CloudConfig {
     pub network: bool,
     /// `ask`: the person confirms commands and file changes in the chat; `auto`.
     pub approval: String,
+    /// With `ask`: may people choose, per project and for their own chats, what runs without
+    /// asking?
+    pub personal_auto: bool,
     /// Seconds a command may run.
     pub command_timeout_secs: u64,
     /// Minutes without use after which an environment stops, unless it is kept running (0: never).
@@ -106,6 +110,7 @@ impl Default for CloudConfig {
             disk_gib: 30,
             network: true,
             approval: "ask".into(),
+            personal_auto: true,
             command_timeout_secs: 1800,
             idle_stop_minutes: 120,
             notice_after_days: 30,
@@ -482,6 +487,8 @@ pub struct Target {
     pub project: Option<String>,
     pub folder: String,
     pub git_url: Option<String>,
+    /// what the person lets run in this project without confirming it
+    pub auto: auto::Auto,
     pub workspace: tools::Workspace,
     /// `None` until the answer has prepared it
     prepared: Mutex<Option<Result<tools::Info, String>>>,
@@ -659,6 +666,7 @@ pub async fn session(state: &AppState, user: &User, project: Option<&crate::rout
         shared: shared.is_some(),
         project: project.map(|p| p.name.clone()),
         git_url: project.and_then(|p| p.git_url.clone()),
+        auto: project.map(|p| p.prefs.auto.clone()).unwrap_or_default(),
         folder,
         env,
         prepared: Mutex::new(None),
@@ -713,12 +721,17 @@ pub async fn call(
         return failed("error", &format!("The cloud environment isn't available: {e}."));
     }
     if tool.approval == "ask" {
-        status("asking");
-        match crate::mcp::ask(state, user, call_id, cancel).await {
-            Some(true) => status("running"),
-            Some(false) => return failed("denied", "The user declined this action."),
-            None if cancel.is_cancelled() => return failed("error", "Stopped by the user."),
-            None => return failed("timeout", "The user didn't confirm this action in time; it didn't run."),
+        // what the person chose to let run in this project isn't asked about
+        if cfg.personal_auto && target.auto.allows(&tool.remote_name, input) {
+            status("running");
+        } else {
+            status("asking");
+            match crate::mcp::ask(state, user, call_id, cancel).await {
+                Some(true) => status("running"),
+                Some(false) => return failed("denied", "The user declined this action."),
+                None if cancel.is_cancelled() => return failed("error", "Stopped by the user."),
+                None => return failed("timeout", "The user didn't confirm this action in time; it didn't run."),
+            }
         }
     }
     // it may have stopped since (for being idle, or someone stopped it)

@@ -309,6 +309,17 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   to start with them)
 - Verified with `vm_end_to_end` (KVM): password set, login on the socket, a command run
 
+### Projects: Server by default, and what runs without asking (2026-11-30)
+- Per person and project (`project_prefs`, migration 0011; `PUT /api/projects/{id}/prefs`),
+  set under "On the server" on the project's page: new chats start with Server on; file changes
+  and commands (none | those beginning like a listed one | all) run in the cloud environment
+  without asking. Applies to existing chats of the project too (read when an answer starts)
+- Listed commands (`cloud/auto.rs`): every part of a line (split on `&&`, `||`, `;`, `|`, `&`,
+  line ends) must begin with a listed one as whole words; `$(…)`, backticks, `<(…)` and output
+  redirected to a file always ask. Quotes aren't parsed, which only ever makes a line ask
+- Admin: Cloud → "People may let commands and file changes run without asking"
+  (`personalAuto`, on by default; only matters with approval `ask`)
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

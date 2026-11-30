@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileText, FolderKanban, Image, MessageSquarePlus, Plus, Server, Trash2, Upload, Users } from 'lucide-react'
-import { ago, api, canAdmin, plural, type ChatSummary, type Me, type CloudInfo, type Project, type ProjectSummary } from '../api'
+import { ago, api, canAdmin, plural, type ChatSummary, type Me, type CloudInfo, type Project, type ProjectPrefs, type ProjectSummary } from '../api'
 import { Dialog, ErrorText } from '../ui'
 
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1000))} kB`)
@@ -122,6 +122,7 @@ export function ProjectPage({ me }: { me: Me }) {
   const removeFile = useMutation({ mutationFn: (file: string) => api.del<Project>(`/projects/${id}/files/${file}`), onSuccess: done })
   const picker = useRef<HTMLInputElement>(null)
   const cloud = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
+  const setPrefs = useMutation({ mutationFn: (b: Partial<ProjectPrefs>) => api.put<Project>(`/projects/${id}/prefs`, b), onSuccess: done })
 
   async function upload(files: FileList | File[]) {
     setUploadError(null)
@@ -247,7 +248,7 @@ export function ProjectPage({ me }: { me: Me }) {
         {uploadError && <div className="banner error" style={{ marginTop: 10 }}>{uploadError}</div>}
         <ErrorText error={removeFile.error} />
 
-        {(p.mine || p.gitUrl || p.sharedEnv) && (
+        {(p.mine || p.gitUrl || p.sharedEnv || cloud.data?.available) && (
           <>
             <h2><Server size={16} style={{ verticalAlign: -2 }} /> On the server</h2>
             <p className="muted" style={{ marginTop: 0 }}>
@@ -284,6 +285,17 @@ export function ProjectPage({ me }: { me: Me }) {
             ) : (
               p.sharedEnv && <div className="muted">The project has an environment of its own: everyone it is shared with works in it.</div>
             )}
+            {cloud.data?.available && (
+              <ServerPrefs
+                key={p.prefs.autoAllow.join("\n")}
+                prefs={p.prefs}
+                ask={cloud.data.config.approval === 'ask'}
+                personalAuto={cloud.data.config.personalAuto !== false}
+                saving={setPrefs.isPending}
+                onSave={(b) => setPrefs.mutate(b)}
+              />
+            )}
+            <ErrorText error={setPrefs.error} />
           </>
         )}
 
@@ -333,6 +345,62 @@ export function ProjectPage({ me }: { me: Me }) {
           </>
         )}
       </div>
+    </div>
+  )
+}
+
+/** The person's own choices for their chats in the project: Server on by default, and what runs without asking. */
+function ServerPrefs({ prefs, ask, personalAuto, saving, onSave }: { prefs: ProjectPrefs; ask: boolean; personalAuto: boolean; saving: boolean; onSave: (b: Partial<ProjectPrefs>) => void }) {
+  const initial = prefs.autoAllow.join('\n')
+  const [rules, setRules] = useState(initial)
+  const rulesOf = (s: string) => s.split('\n').map((r) => r.trim()).filter(Boolean)
+  return (
+    <div style={{ marginTop: 14 }}>
+      <div className="faint" style={{ fontSize: 13, marginBottom: 6 }}>For your own chats in this project</div>
+      <label className="check">
+        <input type="checkbox" checked={prefs.cloudDefault} disabled={saving} onChange={(e) => onSave({ cloudDefault: e.target.checked })} />
+        <span>New chats start with <b>Server</b> on</span>
+      </label>
+      {!ask ? (
+        <div className="muted" style={{ marginTop: 6 }}>Commands and file changes run without asking (set by an administrator).</div>
+      ) : personalAuto ? (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={prefs.autoFiles} disabled={saving} onChange={(e) => onSave({ autoFiles: e.target.checked })} />
+            <span>File changes run without asking</span>
+          </label>
+          <label className="field" style={{ marginTop: 8 }}>
+            <span>Commands that run without asking</span>
+            <select className="input" value={prefs.autoCommands} disabled={saving} onChange={(e) => onSave({ autoCommands: e.target.value as ProjectPrefs['autoCommands'] })}>
+              <option value="none">None: I confirm each one</option>
+              <option value="listed">Those beginning like one I list</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+          {prefs.autoCommands === 'listed' && (
+            <div className="field">
+              <span>One per line</span>
+              <textarea
+                className="input"
+                rows={5}
+                value={rules}
+                aria-label="Commands that run without asking"
+                placeholder={'git status\ngit diff\ncargo test\nnpm run build'}
+                onChange={(e) => setRules(e.target.value)}
+              />
+              <div className="faint" style={{ fontSize: 13 }}>
+                <code>cargo test</code> covers <code>cargo test --release</code>, not <code>cargo testx</code>. Every part of a line (between <code>&amp;&amp;</code>, <code>;</code>, <code>|</code>) has to be covered;
+                lines with <code>$(…)</code>, backticks or output written to a file are always asked about.
+              </div>
+              <div className="row" style={{ marginTop: 8 }}>
+                <button className="btn primary" disabled={saving || rules === initial} onClick={() => onSave({ autoAllow: rulesOf(rules) })}>Save commands</button>
+                {rules !== initial && <span className="faint">not saved yet</span>}
+              </div>
+            </div>
+          )}
+          {prefs.autoCommands === 'all' && <div className="banner" style={{ marginTop: 6 }}>Every command the model chooses runs in the environment without you seeing it first.</div>}
+        </>
+      ) : null}
     </div>
   )
 }

@@ -116,7 +116,7 @@ pub async fn mine(State(state): State<AppState>, CurrentUser(user): CurrentUser)
     Ok(Json(json!({
         "available": granted.is_some(),
         "config": {
-            "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cfg.disk_gib, "network": cfg.network, "approval": cfg.approval,
+            "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cfg.disk_gib, "network": cfg.network, "approval": cfg.approval, "personalAuto": cfg.personal_auto,
             "idleStopMinutes": cfg.idle_stop_minutes, "noticeAfterDays": cfg.notice_after_days, "deleteAfterDays": cfg.delete_after_days,
             "allowKeepRunning": cfg.allow_keep_running, "sharedProjects": cfg.shared_projects,
         },

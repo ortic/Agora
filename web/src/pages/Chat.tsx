@@ -115,6 +115,11 @@ export function ChatPage({ me }: { me: Me }) {
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
   }
+  // a new chat starts with Server as the person chose for the project
+  const cloudDefault = !!projects.data?.find((p) => p.id === projectId)?.cloudDefault
+  useEffect(() => {
+    if (!id) setCloudOn(cloudDefault)
+  }, [id, projectId, cloudDefault])
   const loadedFor = useRef<string | null>(null)
 
   // load the chat into local state (once per chat)

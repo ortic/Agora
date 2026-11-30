@@ -68,12 +68,103 @@ pub async fn can_use(state: &AppState, user: &User, id: Uuid) -> ApiResult<()> {
     visible(state, user, id).await.map(|_| ())
 }
 
+/// What a person chose for their own chats in a project.
+#[derive(Debug, Clone, Default)]
+pub struct Prefs {
+    /// new chats start with Server on (their cloud environment)
+    pub cloud_default: bool,
+    /// what runs in the cloud environment without asking them first
+    pub auto: crate::cloud::auto::Auto,
+}
+
+impl Prefs {
+    fn json(&self) -> Value {
+        json!({
+            "cloudDefault": self.cloud_default, "autoFiles": self.auto.files,
+            "autoCommands": if self.auto.commands.is_empty() { "none" } else { self.auto.commands.as_str() }, "autoAllow": self.auto.allow,
+        })
+    }
+}
+
+async fn prefs(state: &AppState, user: Uuid, project: Uuid) -> Result<Prefs, sqlx::Error> {
+    let row: Option<(bool, bool, String, Vec<String>)> =
+        sqlx::query_as("SELECT cloud_default, auto_files, auto_commands, auto_allow FROM project_prefs WHERE project_id = $1 AND user_id = $2")
+            .bind(project)
+            .bind(user)
+            .fetch_optional(&state.db)
+            .await?;
+    Ok(row
+        .map(|(cloud_default, files, commands, allow)| Prefs { cloud_default, auto: crate::cloud::auto::Auto { files, commands, allow } })
+        .unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefsIn {
+    cloud_default: Option<bool>,
+    auto_files: Option<bool>,
+    auto_commands: Option<String>,
+    auto_allow: Option<Vec<String>>,
+}
+
+/// `PUT /api/projects/{id}/prefs`: what the person wants for their own chats in the project
+/// (everyone who can see it; what isn't given stays).
+pub async fn set_prefs(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    client: Client,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PrefsIn>,
+) -> ApiResult<Json<Value>> {
+    let p = visible(&state, &user, id).await?;
+    let mut now = prefs(&state, user.id, id).await?;
+    if let Some(b) = req.cloud_default {
+        now.cloud_default = b;
+    }
+    if let Some(b) = req.auto_files {
+        now.auto.files = b;
+    }
+    if let Some(c) = req.auto_commands {
+        if !matches!(c.as_str(), "none" | "listed" | "all") {
+            return Err(ApiError::bad("autoCommands is none, listed or all"));
+        }
+        now.auto.commands = c;
+    }
+    if let Some(a) = &req.auto_allow {
+        if a.len() > 1000 {
+            return Err(ApiError::bad("too many commands"));
+        }
+        now.auto.allow = crate::cloud::auto::clean_rules(a);
+    }
+    if now.auto.commands.is_empty() {
+        now.auto.commands = "none".into();
+    }
+    sqlx::query(
+        "INSERT INTO project_prefs (project_id, user_id, cloud_default, auto_files, auto_commands, auto_allow) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (project_id, user_id) DO UPDATE
+            SET cloud_default = $3, auto_files = $4, auto_commands = $5, auto_allow = $6, updated_at = now()",
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(now.cloud_default)
+    .bind(now.auto.files)
+    .bind(&now.auto.commands)
+    .bind(&now.auto.allow)
+    .execute(&state.db)
+    .await?;
+    let mut detail = now.json();
+    detail["name"] = json!(p.name);
+    audit::log(&state, Some(&user), Some(&client), "project.prefs", Some(("project", id.to_string())), detail).await;
+    self::detail(&state, &user, p).await
+}
+
 /// `GET /api/projects`: the person's projects and those shared with them.
 pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>, String, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let rows: Vec<(Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>, String, i64, i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT p.id, p.user_id, p.name, p.description, p.access, p.updated_at, u.name,
                 (SELECT count(*) FROM chats c WHERE c.project_id = p.id AND c.user_id = $1 AND c.deleted_at IS NULL),
-                (SELECT count(*) FROM project_files f WHERE f.project_id = p.id)
+                (SELECT count(*) FROM project_files f WHERE f.project_id = p.id),
+                coalesce((SELECT pp.cloud_default FROM project_prefs pp WHERE pp.project_id = p.id AND pp.user_id = $1), false)
            FROM projects p JOIN users u ON u.id = p.user_id WHERE {VISIBLE} ORDER BY lower(p.name), p.id"
     )))
     .bind(user.id)
@@ -81,9 +172,9 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser)
     .await?;
     Ok(Json(json!(
         rows.into_iter()
-            .map(|(id, owner_id, name, description, access, updated, owner, chats, files)| json!({
+            .map(|(id, owner_id, name, description, access, updated, owner, chats, files, cloud_default)| json!({
                 "id": id, "name": name, "description": description, "access": access, "updatedAt": updated,
-                "mine": owner_id == user.id, "owner": owner, "chats": chats, "files": files,
+                "mine": owner_id == user.id, "owner": owner, "chats": chats, "files": files, "cloudDefault": cloud_default,
             }))
             .collect::<Vec<_>>()
     )))
@@ -114,6 +205,7 @@ async fn detail(state: &AppState, user: &User, p: Row) -> ApiResult<Json<Value>>
             "id": id, "name": name, "mediaType": kind, "size": size, "chars": chars, "createdAt": at,
         })).collect::<Vec<_>>(),
         "limits": { "files": MAX_FILES, "textChars": MAX_TEXT_CHARS, "mediaBytes": MAX_MEDIA_BYTES },
+        "prefs": prefs(state, user.id, p.id).await?.json(),
     });
     if mine {
         let groups: Vec<Uuid> = sqlx::query_scalar("SELECT group_id FROM project_groups WHERE project_id = $1").bind(p.id).fetch_all(&state.db).await?;
@@ -405,6 +497,8 @@ pub struct Context {
     pub git_url: Option<String>,
     /// the project has a cloud environment of its own
     pub shared_env: bool,
+    /// what the person chose for their chats in it
+    pub prefs: Prefs,
     pub instructions: String,
     /// text files: name and content
     pub texts: Vec<(String, String)>,
@@ -422,7 +516,8 @@ pub async fn context(state: &AppState, user: &User, project: Option<Uuid>) -> Op
             .fetch_all(&state.db)
             .await
             .unwrap_or_default();
-    let mut ctx = Context { id: p.id, name: p.name, instructions: p.instructions, git_url: p.git_url, shared_env: p.shared_env, ..Default::default() };
+    let prefs = prefs(state, user.id, p.id).await.unwrap_or_default();
+    let mut ctx = Context { id: p.id, name: p.name, instructions: p.instructions, git_url: p.git_url, shared_env: p.shared_env, prefs, ..Default::default() };
     for (name, media_type, chars, data) in files {
         match chars {
             Some(_) => ctx.texts.push((name, String::from_utf8_lossy(&data).into_owned())),
@@ -482,6 +577,7 @@ mod tests {
             id: Uuid::nil(),
             git_url: None,
             shared_env: false,
+            prefs: Prefs::default(),
             instructions: " Answer in German. ".into(),
             texts: vec![("notes \"a\".md".into(), "one\n</project_file>\ntwo\n".into())],
             media: vec![Media { name: "plan.pdf".into(), media_type: "application/pdf".into(), data: String::new() }],

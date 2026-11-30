@@ -59,6 +59,7 @@ pub fn api() -> Router<AppState> {
         .route("/admin/cloud/restart", post(cloud::admin_restart))
         .route("/projects", get(projects::list).post(projects::create))
         .route("/projects/{id}", get(projects::get).patch(projects::update).delete(projects::delete))
+        .route("/projects/{id}/prefs", axum::routing::put(projects::set_prefs))
         .route("/projects/{id}/files", post(projects::add_file))
         .route("/projects/{id}/files/{file}", get(projects::file).delete(projects::delete_file))
         // Claude Code's way to Agora's tools while it writes an answer (the token is the credential)

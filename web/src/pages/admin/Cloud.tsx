@@ -157,6 +157,7 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
     diskGib: text(c.diskGib, '30'),
     network: c.network !== false,
     approval: text(c.approval, 'ask'),
+    personalAuto: c.personalAuto !== false,
     commandTimeoutSecs: text(c.commandTimeoutSecs, '1800'),
     idleStopMinutes: text(c.idleStopMinutes, '120'),
     noticeAfterDays: text(c.noticeAfterDays, '30'),
@@ -190,6 +191,7 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
           diskGib: int(f.diskGib, 30),
           network: f.network,
           approval: f.approval,
+          personalAuto: f.personalAuto,
           commandTimeoutSecs: int(f.commandTimeoutSecs, 1800),
           idleStopMinutes: int(f.idleStopMinutes, 120),
           noticeAfterDays: int(f.noticeAfterDays, 30),
@@ -293,6 +295,9 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
           <div className="row" style={{ gap: 18, marginTop: 6 }}>
             <label className="check">
               <input type="checkbox" checked={f.network} onChange={(e) => set({ network: e.target.checked })} /> Environments may reach the network (package installs, git)
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={f.personalAuto} disabled={f.approval !== 'ask'} onChange={(e) => set({ personalAuto: e.target.checked })} /> People may let commands and file changes run without asking, per project
             </label>
             <label className="check">
               <input type="checkbox" checked={f.allowKeepRunning} onChange={(e) => set({ allowKeepRunning: e.target.checked })} /> People may keep theirs running while it isn't used

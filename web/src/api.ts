@@ -149,6 +149,8 @@ export interface ProjectSummary {
   /** the person's own chats in it */
   chats: number
   files: number
+  /** new chats of the person's start with Server on */
+  cloudDefault: boolean
 }
 
 export interface ProjectFile {
@@ -161,7 +163,17 @@ export interface ProjectFile {
   createdAt: string
 }
 
-export interface Project extends Omit<ProjectSummary, 'chats' | 'files'> {
+/** What a person chose for their own chats in a project. */
+export interface ProjectPrefs {
+  cloudDefault: boolean
+  /** in the cloud environment, without asking: file changes */
+  autoFiles: boolean
+  /** and commands: none, those beginning like one of autoAllow, or all */
+  autoCommands: 'none' | 'listed' | 'all'
+  autoAllow: string[]
+}
+
+export interface Project extends Omit<ProjectSummary, 'chats' | 'files' | 'cloudDefault'> {
   instructions: string
   /** the repository cloned into the project's folder in a cloud environment */
   gitUrl: string | null
@@ -169,6 +181,7 @@ export interface Project extends Omit<ProjectSummary, 'chats' | 'files'> {
   sharedEnv: boolean
   files: ProjectFile[]
   limits: { files: number; textChars: number; mediaBytes: number }
+  prefs: ProjectPrefs
   /** for its owner: who it is shared with, and the groups they can choose */
   groupIds?: string[]
   groups?: { id: string; name: string }[]
@@ -278,6 +291,8 @@ export interface CloudInfo {
     diskGib: number
     network: boolean
     approval: 'ask' | 'auto'
+    /** with ask: people may choose per project what runs without asking */
+    personalAuto: boolean
     idleStopMinutes: number
     noticeAfterDays: number
     deleteAfterDays: number
