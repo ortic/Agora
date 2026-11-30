@@ -291,25 +291,27 @@ export function ChatPage({ me }: { me: Me }) {
   return (
     <>
       <header className="chat-header">
-        <ModelPicker models={modelList} value={model} onChange={(m) => {
-          setModelId(m.id)
-          if (id) api.patch(`/chats/${id}`, { modelId: m.id }).catch(() => {})
-        }} />
-        <div className="grow chat-title" title={title}>{id ? title : ''}</div>
         {projectId && projectName ? (
           <span className="project-chip">
             <Link to={`/projects/${projectId}`} title="Open the project">
-              <FolderKanban size={14} /> {projectName}
+              <FolderKanban size={15} /> {projectName}
             </Link>
-            <button title="Move to another project, or out of this one" aria-label="Change the project" onClick={() => setPickProject(true)}>⋯</button>
+            <button title="Move to another project, or out of this one" aria-label="Change the project" onClick={() => setPickProject(true)}>
+              <ChevronDown size={15} />
+            </button>
           </span>
         ) : (
           !!projects.data?.length && (
-            <button className="icon-btn" title="Put this chat in a project" aria-label="Put this chat in a project" onClick={() => setPickProject(true)}>
-              <FolderKanban size={17} />
+            <button className="btn ghost project-pick" title="Put this chat in a project" onClick={() => setPickProject(true)}>
+              <FolderKanban size={15} /> No project <ChevronDown size={15} />
             </button>
           )
         )}
+        <div className="grow chat-title" title={title}>{id ? title : ''}</div>
+        <ModelPicker models={modelList} value={model} align="right" onChange={(m) => {
+          setModelId(m.id)
+          if (id) api.patch(`/chats/${id}`, { modelId: m.id }).catch(() => {})
+        }} />
         {me.allowUserSystemPrompt && (
           <button className={`icon-btn`} title="Chat instructions" aria-label="Chat instructions" onClick={() => setShowSettings(true)}>
             <SlidersHorizontal size={17} />
@@ -454,7 +456,7 @@ export function ChatPage({ me }: { me: Me }) {
   )
 }
 
-function ModelPicker({ models, value, onChange }: { models: ModelInfo[]; value?: ModelInfo; onChange: (m: ModelInfo) => void }) {
+function ModelPicker({ models, value, onChange, align }: { models: ModelInfo[]; value?: ModelInfo; onChange: (m: ModelInfo) => void; align?: 'right' }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -469,7 +471,7 @@ function ModelPicker({ models, value, onChange }: { models: ModelInfo[]; value?:
         {value?.name ?? 'No model'} <ChevronDown size={15} />
       </button>
       {open && (
-        <div className="menu" role="listbox">
+        <div className={`menu${align === 'right' ? ' right' : ''}`} role="listbox">
           {models.map((m) => (
             <button
               key={m.id}
