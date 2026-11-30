@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileText, FolderKanban, Image, MessageSquarePlus, Plus, Server, Trash2, Upload, Users } from 'lucide-react'
-import { ago, api, plural, type ChatSummary, type Me, type CloudInfo, type Project, type ProjectSummary } from '../api'
+import { ago, api, canAdmin, plural, type ChatSummary, type Me, type CloudInfo, type Project, type ProjectSummary } from '../api'
 import { Dialog, ErrorText } from '../ui'
 
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1000))} kB`)
@@ -56,8 +56,9 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [gitUrl, setGitUrl] = useState('')
   const create = useMutation({
-    mutationFn: () => api.post<Project>('/projects', { name, description }),
+    mutationFn: () => api.post<Project>('/projects', { name, description, gitUrl }),
     onSuccess: (p) => {
       qc.invalidateQueries({ queryKey: ['projects'] })
       navigate(`/projects/${p.id}`)
@@ -72,6 +73,10 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
       <label className="field">
         <span>What it is for (optional)</span>
         <input className="input" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} />
+      </label>
+      <label className="field">
+        <span>Repository (optional)</span>
+        <input className="input" value={gitUrl} onChange={(e) => setGitUrl(e.target.value)} placeholder="https://… or git@host:path" />
       </label>
       <ErrorText error={create.error} />
       <div className="actions">
@@ -242,13 +247,19 @@ export function ProjectPage({ me }: { me: Me }) {
         {uploadError && <div className="banner error" style={{ marginTop: 10 }}>{uploadError}</div>}
         <ErrorText error={removeFile.error} />
 
-        {(cloud.data?.available || p.gitUrl || p.sharedEnv) && (
+        {(p.mine || p.gitUrl || p.sharedEnv) && (
           <>
             <h2><Server size={16} style={{ verticalAlign: -2 }} /> On the server</h2>
             <p className="muted" style={{ marginTop: 0 }}>
               With <b>Server</b> on in the message box, models work on the project in a folder of a <Link to="/cloud">cloud environment</Link>: a virtual machine on the server
-              that keeps running when your computer is off.
+              that keeps running when your computer is off. The repository is cloned into that folder the first time.
             </p>
+            {cloud.data && !cloud.data.available && (
+              <div className="banner" style={{ marginBottom: 12 }}>
+                Cloud environments aren't turned on for you yet, so the repository isn't used until they are.{' '}
+                {canAdmin(me.user) ? <>Grant them in <Link to="/admin/cloud">Administration → Cloud</Link>.</> : 'Ask an administrator to grant them.'}
+              </div>
+            )}
             <div className="field">
               <span>Repository</span>
               {p.mine ? (
