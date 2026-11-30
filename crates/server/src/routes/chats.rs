@@ -551,11 +551,13 @@ async fn stream_answer(
     });
     let project = crate::routes::projects::context(state, &user, chat.project_id).await;
     // the code tools in the cloud environment (none for a summary of the conversation)
-    let desktop = if cloud && command.is_none() && model.cap("tools") {
-        crate::cloud::session(state, &user, project.as_ref(), desktop.clone()).await.or(desktop)
-    } else {
-        desktop
-    };
+    let wants_cloud = cloud && command.is_none() && model.cap("tools");
+    let cloud_session = if wants_cloud { crate::cloud::session(state, &user, project.as_ref(), desktop.clone()).await } else { None };
+    let cloud_unavailable = wants_cloud && cloud_session.is_none();
+    if cloud_unavailable {
+        tracing::warn!(user = %user.id, "a cloud environment was asked for but couldn't be given to the answer");
+    }
+    let desktop = cloud_session.or(desktop);
     let job = Job {
         state: state.clone(),
         user,
@@ -573,6 +575,7 @@ async fn stream_answer(
         effort,
         title_after,
         desktop,
+        cloud_unavailable,
         command,
     };
     let (hub, _snap, seq, rx) = chat::start(job);

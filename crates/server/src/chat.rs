@@ -153,6 +153,8 @@ pub struct Job {
     pub title_after: bool,
     /// tools on the person's computer (the request came from their desktop app)
     pub desktop: Option<crate::desktop::Session>,
+    /// the person asked for their cloud environment, but it couldn't be given to this answer
+    pub cloud_unavailable: bool,
     /// `compact`: summarize the conversation instead of answering
     pub command: Option<String>,
 }
@@ -483,6 +485,13 @@ fn system_prompt(job: &Job, tools: bool, sources: &[crate::connectors::Linked], 
     }
     if let Some(d) = job.desktop.as_ref().filter(|_| job.model.cap("tools")) {
         ctx.push_str(&d.system_note());
+    }
+    if job.cloud_unavailable {
+        ctx.push_str(
+            " The user turned on their cloud environment for this answer, but it couldn't be given to you (it isn't available to them or the \
+             server couldn't set it up), so you have no tools for commands or files there. If the request needs them, tell the user so and \
+             suggest they check the Cloud environment page or ask an administrator.",
+        );
     }
     parts.push(ctx);
     parts.join("\n\n")

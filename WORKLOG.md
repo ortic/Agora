@@ -260,6 +260,23 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   on EL, zypper; missing packages skipped); the model is told to `cloud-init status --wait`
   rather than install in parallel. `vm_end_to_end` checks the tools with `AGORA_TEST_SETUP=1`
 
+### Claude Code: tool calls written out as text (2026-11-30)
+- A Claude Code model without Agora's code tools (Server toggle off) was asked something that
+  needs a shell; Claude Code's built-in instructions still describe Bash, Read and the rest, so it
+  wrote `<invoke name="Bash">` calls out as text, again and again, and the chat showed the markup.
+  Reproduced with the real CLI and Agora's flags against a stub MCP server; with the code tools
+  offered (also among 80+ tools) it calls `mcp__agora__run_command` as it should
+- Every run is told which tools it has (`tools_note`): Claude Code's own aren't there, their
+  counterparts are `run_command`, `read_file`, … (or there are none: say so, and the Server
+  toggle / Agora Desktop would give them). Checked with Opus: no tools → plain answer; code
+  tools → `run_command`
+- `TextGuard` holds back text that may start a written-out call (`<invoke name="`,
+  `<function_calls>`, not inside ``` blocks); one found stops the answer with an error that says
+  how to get the tools. Such an answer's session isn't resumed, and the transcript for a new one
+  cuts the markup
+- Cloud asked for but not given (`cloud::session` → None) is no longer silent: logged, and the
+  model is told (`Job.cloud_unavailable`, any model)
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

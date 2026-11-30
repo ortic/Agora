@@ -23,6 +23,104 @@ use super::*;
 const SERVER: &str = "agora";
 /// Claude Code's own sub-agent tool: the only built-in one it keeps.
 const SUBAGENT_TOOL: &str = "Task";
+/// What a model writes when it puts a tool call into its text instead of making it (it has no
+/// such tool, or forgot how): never carried out, so the answer is stopped.
+const FAKE_CALLS: [&str; 2] = ["<invoke name=\"", "<function_calls>"];
+/// Claude Code's own tools, which its built-in instructions talk about but it doesn't get here.
+const BUILT_IN: &str = "Bash, Read, Write, Edit, MultiEdit, Glob, Grep, LS, NotebookEdit, WebFetch, WebSearch, TodoWrite";
+
+/// What the model is told about its tools: Claude Code's instructions are about tools it
+/// doesn't have here, and a model without any writes calls of them out as text.
+fn tools_note(tools: &[ToolDef], subagents: bool) -> String {
+    let has = |n: &str| tools.iter().any(|t| t.name == n);
+    let mut s = format!(
+        "\n\nTools: Claude Code's own tools ({BUILT_IN}) aren't available in this conversation, whatever other instructions say about them. \
+         Call tools only by tool use, never by writing a call out in your answer (as XML like <invoke> or <function_calls>, or as JSON): \
+         a call written as text isn't carried out, nobody sees a result, and the user sees the markup."
+    );
+    if tools.is_empty() {
+        s.push_str(&format!(
+            " You have no tools{} here: you can't run commands, read or change files, or open web pages. Answer from what you know, and when a request \
+             needs something you can't do here (such as running a command on a machine or looking at files), say so plainly instead of trying. \
+             To let you run commands and work on code, the user can turn on their cloud environment (the Server toggle in the message box) or \
+             work through Agora Desktop.",
+            if subagents { " but sub-agents (which have none either)" } else { "" }
+        ));
+        return s;
+    }
+    s.push_str(" Your tools are those of the MCP server \"agora\" (named mcp__agora__…).");
+    if has("run_command") {
+        s.push_str(
+            " In place of Claude Code's own tools use: run_command for shell commands (instead of Bash; command_output and stop_command for \
+             long-running ones), read_file (instead of Read), write_file (instead of Write), edit_file (instead of Edit), list_files (instead of LS \
+             and Glob), search_files (instead of Grep), and collect_files to gather what a task is about in one call. They act where the notes \
+             above say (the cloud environment or the user's dev container), not on the machine Claude Code itself runs on.",
+        );
+    } else {
+        s.push_str(
+            " None of them runs commands or works on files: when a request needs that, say so instead of trying, and mention that the user can \
+             turn on their cloud environment (the Server toggle in the message box) or work through Agora Desktop.",
+        );
+    }
+    if has(WEB_SEARCH) {
+        s.push_str(&format!(
+            " For the web use {WEB_SEARCH}{} (instead of WebSearch and WebFetch).",
+            if has(FETCH_URL) { format!(" and {FETCH_URL}") } else { String::new() }
+        ));
+    }
+    s
+}
+
+/// Holds back text that may be the start of a tool call written out as text, and finds one.
+/// Calls inside a fenced code block (an example, a quote) are text like any other.
+#[derive(Default)]
+struct TextGuard {
+    held: String,
+    /// ``` seen in what was let through
+    fences: usize,
+    /// the end of what was let through, for a fence split between deltas
+    tail: String,
+}
+
+impl TextGuard {
+    /// What may be shown of the text so far; `Err` with what comes before a call written out.
+    fn push(&mut self, d: &str) -> Result<String, String> {
+        self.held.push_str(d);
+        let scan = format!("{}{}", self.tail, self.held);
+        let off = self.tail.len();
+        let first = FAKE_CALLS.iter().filter_map(|m| scan.find(m)).filter(|&i| i + 1 > off).min();
+        if let Some(i) = first {
+            let inside = (self.fences + scan[..i].matches("```").count() - self.tail.matches("```").count()) % 2 == 1;
+            if !inside {
+                let before = self.held[..i - off].to_string();
+                self.held.clear();
+                return Err(before);
+            }
+        }
+        // what could still turn into a call stays held
+        let held = &self.held;
+        let keep = FAKE_CALLS.iter().flat_map(|m| (1..m.len()).filter(|&n| held.ends_with(&m[..n])).max()).max().unwrap_or(0);
+        let out: String = self.held[..self.held.len() - keep].to_string();
+        self.held.drain(..out.len());
+        self.let_through(&out);
+        Ok(out)
+    }
+
+    /// The rest, at the end of a text block.
+    fn flush(&mut self) -> String {
+        let out = std::mem::take(&mut self.held);
+        self.let_through(&out);
+        out
+    }
+
+    fn let_through(&mut self, out: &str) {
+        let joined = format!("{}{out}", self.tail);
+        self.fences += joined.matches("```").count() - self.tail.matches("```").count();
+        let start = joined.len().saturating_sub(2);
+        let start = (start..=joined.len()).find(|&i| joined.is_char_boundary(i)).unwrap_or(joined.len());
+        self.tail = joined[start..].to_string();
+    }
+}
 
 /// An answer Claude Code is writing: what its tool calls need.
 pub struct McpRun {
@@ -160,6 +258,10 @@ fn transcript(messages: &[Msg]) -> Option<String> {
             ),
             Msg::AnthropicRaw { fallback_text, .. } => ("Assistant", fallback_text.clone()),
         };
+        let text = match FAKE_CALLS.iter().filter_map(|m| text.find(m)).min() {
+            Some(i) => format!("{}\n[The answer stopped here: it wrote tool calls out as text, which weren't carried out.]", &text[..i]),
+            None => text,
+        };
         if !text.trim().is_empty() {
             s.push_str(&format!("{who}: {}\n\n", text.trim()));
         }
@@ -203,7 +305,8 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let tool_secs = desktop.map_or(600, |d| d.policy.general.tool_timeout_secs.clamp(10, 86_400));
     // a call of an MCP server may wait for the person's confirmation, then run
     let tool_secs = if mcp.is_empty() { tool_secs } else { tool_secs.max((crate::mcp::APPROVAL_TIMEOUT + crate::mcp::CALL_TIMEOUT).as_secs()) };
-    let system = system_prompt(&job, engine, &sources, &mcp);
+    let system = system_prompt(&job, engine, &sources, &mcp) + &tools_note(&tools, subagents);
+    let code_tools = tools.iter().any(|t| t.name == "run_command");
 
     let flushing = CancellationToken::new();
     {
@@ -239,19 +342,21 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         Err(e) => return done(fail(format!("couldn't load the conversation: {e}"))).await,
     };
     // the session of the answer this message follows
-    let resume: Option<String> = sqlx::query_scalar(
+    // (not one whose answer wrote tool calls out as text: the model would go on doing that)
+    let resume: Option<String> = sqlx::query_as::<_, (Option<String>, String)>(
         "WITH RECURSIVE path AS (
-            SELECT id, parent_id, role, raw, 0 AS depth FROM messages WHERE id = $1
+            SELECT id, parent_id, role, raw, content, 0 AS depth FROM messages WHERE id = $1
             UNION ALL
-            SELECT m.id, m.parent_id, m.role, m.raw, path.depth + 1 FROM messages m JOIN path ON m.id = path.parent_id)
-         SELECT raw->'claudeCode'->>'sessionId' FROM path WHERE role = 'assistant' AND depth > 0 ORDER BY depth LIMIT 1",
+            SELECT m.id, m.parent_id, m.role, m.raw, m.content, path.depth + 1 FROM messages m JOIN path ON m.id = path.parent_id)
+         SELECT raw->'claudeCode'->>'sessionId', content FROM path WHERE role = 'assistant' AND depth > 0 ORDER BY depth LIMIT 1",
     )
     .bind(job.user_msg)
     .fetch_optional(&state.db)
     .await
     .ok()
     .flatten()
-    .flatten();
+    .filter(|(_, content)| !FAKE_CALLS.iter().any(|m| content.contains(m)))
+    .and_then(|(sid, _)| sid);
     let (earlier, last) = messages.split_at(messages.len() - 1);
     let question: Vec<Value> = llm::anthropic::messages_json(last).first().and_then(|m| m["content"].as_array().cloned()).unwrap_or_default();
 
@@ -299,8 +404,18 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
                     content.splice(0..0, blocks);
                 }
             }
-            let spec =
-                Spec { dir: &dir, token: &token, system: &system, session, content, subagents, tool_secs, has_tools: !run.tools.is_empty(), budget_left };
+            let spec = Spec {
+                dir: &dir,
+                token: &token,
+                system: &system,
+                session,
+                content,
+                subagents,
+                tool_secs,
+                has_tools: !run.tools.is_empty(),
+                code_tools,
+                budget_left,
+            };
             ran = claude(&job, &hub, &ep, &cancel, spec).await;
             if ran.error.is_none() || ran.produced || cancel.is_cancelled() {
                 break;
@@ -361,6 +476,8 @@ struct Spec<'a> {
     subagents: bool,
     tool_secs: u64,
     has_tools: bool,
+    /// Agora's tools for commands and files are among them
+    code_tools: bool,
     /// what the person's monthly budget still allows (USD)
     budget_left: Option<f64>,
 }
@@ -442,6 +559,7 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
     let mut agents: HashMap<String, (String, String)> = HashMap::new();
     let mut wrote = false;
     let mut ended = false;
+    let mut guard = TextGuard::default();
     loop {
         let line = tokio::select! {
             _ = cancel.cancelled() => {
@@ -473,13 +591,36 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
                     "content_block_start" if e["content_block"]["type"] == "text" && wrote => {
                         hub.publish(json!({ "type": "text", "d": "\n\n" }));
                     }
+                    "content_block_stop" => {
+                        let d = guard.flush();
+                        if !d.is_empty() {
+                            hub.publish(json!({ "type": "text", "d": d }));
+                        }
+                    }
                     "content_block_delta" => match e["delta"]["type"].as_str().unwrap_or_default() {
                         "text_delta" => {
                             let d = e["delta"]["text"].as_str().unwrap_or_default();
-                            if !d.is_empty() {
-                                hub.publish(json!({ "type": "text", "d": d }));
+                            let (shown, fake) = match guard.push(d) {
+                                Ok(t) => (t, false),
+                                Err(t) => (t, true),
+                            };
+                            if !shown.is_empty() {
+                                hub.publish(json!({ "type": "text", "d": shown }));
                                 wrote = true;
-                                ran.produced = true;
+                            }
+                            ran.produced |= !d.is_empty();
+                            if fake {
+                                tracing::warn!(model = %job.model.model, code_tools = spec.code_tools, "claude code wrote a tool call out as text");
+                                ran.error = Some(if spec.code_tools {
+                                    "The model wrote a tool call out as text instead of making it, so the answer was stopped. Send the message again.".into()
+                                } else {
+                                    "The model tried to use a tool it doesn't have in this chat (it wrote the call out as text), so the answer was \
+                                     stopped. To let it run commands and work on files, turn on your cloud environment (the Server toggle in the \
+                                     message box) or use Agora Desktop, then send the message again."
+                                        .into()
+                                });
+                                let _ = child.start_kill();
+                                break;
                             }
                         }
                         "thinking_delta" => {
@@ -545,6 +686,10 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
             _ => {}
         }
     }
+    let d = guard.flush();
+    if !d.is_empty() {
+        hub.publish(json!({ "type": "text", "d": d }));
+    }
     // sub-agents that never came back
     for (id, (description, prompt)) in agents {
         hub.publish(json!({ "type": "part", "part": {
@@ -562,4 +707,57 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
             Some(if said.is_empty() { "Claude Code ended without an answer".to_string() } else { format!("Claude Code ended without an answer: {said}") });
     }
     ran
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(deltas: &[&str]) -> (String, bool) {
+        let mut g = TextGuard::default();
+        let mut shown = String::new();
+        for d in deltas {
+            match g.push(d) {
+                Ok(t) => shown.push_str(&t),
+                Err(t) => {
+                    shown.push_str(&t);
+                    return (shown, true);
+                }
+            }
+        }
+        shown.push_str(&g.flush());
+        (shown, false)
+    }
+
+    #[test]
+    fn plain_text_goes_through() {
+        assert_eq!(run(&["Hello ", "<b>world</b>", " a < b"]), ("Hello <b>world</b> a < b".into(), false));
+    }
+
+    #[test]
+    fn a_call_written_out_is_caught_even_split() {
+        let (shown, fake) = run(&["Let me check.\n<inv", "oke na", "me=\"Bash\">\n<parameter name=\"command\">uname</parameter>"]);
+        assert!(fake);
+        assert_eq!(shown, "Let me check.\n");
+        assert!(run(&["<function_", "calls>"]).1);
+    }
+
+    #[test]
+    fn calls_in_code_blocks_are_text() {
+        let text = "Like this:\n``";
+        let (shown, fake) = run(&[text, "`xml\n<invoke name=\"x\">\n```\ndone"]);
+        assert!(!fake);
+        assert_eq!(shown, "Like this:\n```xml\n<invoke name=\"x\">\n```\ndone");
+        // after the block closes, a call is caught again
+        assert!(run(&["```\n```\n", "<invoke name=\"Bash\">"]).1);
+    }
+
+    #[test]
+    fn the_note_names_what_there_is() {
+        let none = tools_note(&[], false);
+        assert!(none.contains("You have no tools here") && none.contains("Server toggle"));
+        let code: Vec<ToolDef> = crate::desktop::code_tools();
+        let note = tools_note(&code, false);
+        assert!(note.contains("run_command for shell commands") && !note.contains("You have no tools"));
+    }
 }
