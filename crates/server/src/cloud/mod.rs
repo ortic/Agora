@@ -293,15 +293,46 @@ async fn start_locked(state: &AppState, vm: &Arc<Vm>, env: &Env, cfg: &CloudConf
         let v = vm.clone();
         vm::image(&state.config, &env.image, sha, move |pct| v.set_phase(Phase::Starting(format!("Downloading the system image ({pct} %)")))).await?
     };
+    // today's settings, whenever it starts (a disk only grows)
+    let (cpus, memory_mib, disk_gib) = size(env, cfg);
+    if (cpus, memory_mib, disk_gib) != (env.cpus, env.memory_mib, env.disk_gib) {
+        let _ = sqlx::query("UPDATE cloud_envs SET cpus = $2, memory_mib = $3, disk_gib = $4 WHERE id = $1")
+            .bind(env.id)
+            .bind(cpus)
+            .bind(memory_mib)
+            .bind(disk_gib)
+            .execute(&state.db)
+            .await;
+    }
     let spec = vm::Spec {
-        cpus: env.cpus.max(1) as u32,
-        memory_mib: env.memory_mib.max(512) as u32,
-        disk_gib: env.disk_gib.max(4) as u32,
+        cpus: cpus.max(1) as u32,
+        memory_mib: memory_mib.max(512) as u32,
+        disk_gib: disk_gib.max(4) as u32,
         image,
         network: cfg.network,
         hostname: hostname(env),
     };
     vm.start(&state.config, &spec, BOOT_TIMEOUT).await
+}
+
+/// The size an environment starts with: today's settings, but its disk never shrinks.
+pub fn size(env: &Env, cfg: &CloudConfig) -> (i32, i32, i32) {
+    (cfg.cpus as i32, cfg.memory_mib as i32, env.disk_gib.max(cfg.disk_gib as i32))
+}
+
+/// It runs with another size than the settings give it now: a restart applies them.
+pub fn needs_restart(state: &AppState, env: &Env, cfg: &CloudConfig) -> bool {
+    let Some((cpus, memory)) = vm(state, env.id).running_size() else { return false };
+    let (want_cpus, want_memory, want_disk) = size(env, cfg);
+    // (as QEMU was given them: within its bounds)
+    cpus != want_cpus.clamp(1, 64) as u32 || memory != want_memory.clamp(512, 262_144) as u32 || want_disk > env.disk_gib
+}
+
+/// Shuts an environment down and starts it again with today's settings.
+pub async fn restart(state: &AppState, env: &Env, cfg: &CloudConfig) -> Result<(), String> {
+    stop(state, env.id).await?;
+    let env = load(state, env.id).await.map_err(|e| e.to_string())?.ok_or("the environment is gone")?;
+    ensure_running(state, &env, cfg).await.map(|_| ())
 }
 
 /// Shuts an environment down (its disk stays).

@@ -87,6 +87,7 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
   const done = () => qc.invalidateQueries({ queryKey: ['cloud'] })
   const start = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/start`), onSuccess: done })
   const stop = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/stop`), onSuccess: done })
+  const restart = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/restart`), onSuccess: done })
   const update = useMutation({ mutationFn: (b: { keepRunning?: boolean; keep?: boolean }) => api.patch(`/cloud/envs/${env.id}`, b), onSuccess: done })
   const [deleting, setDeleting] = useState(false)
   const [showConsole, setConsole] = useState(false)
@@ -110,6 +111,19 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
         )}
       </div>
       {env.detail && <div className={env.status === 'failed' ? 'banner error' : 'muted'} style={{ marginTop: 10, fontSize: 13 }}>{env.detail}</div>}
+      {env.restartToApply && (
+        <div className="banner" style={{ marginTop: 10 }}>
+          The settings now give it {env.settingsSize.cpus} processors, {gib(env.settingsSize.memoryMib * 1024 ** 2)} of memory and a disk of {env.settingsSize.diskGib} GiB.
+          A restart applies them; what runs in it (dev servers, background jobs) ends.{' '}
+          {env.manage ? (
+            <button className="btn" style={{ marginLeft: 6 }} disabled={restart.isPending} onClick={() => restart.mutate()}>
+              Restart now
+            </button>
+          ) : (
+            "The project's owner can restart it."
+          )}
+        </div>
+      )}
       {env.noticeAt && (
         <div className="banner" style={{ marginTop: 10 }}>
           It hasn't been used since {new Date(env.lastUsedAt).toLocaleDateString()}.{' '}
@@ -163,7 +177,7 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
           </div>
         </div>
       )}
-      <ErrorText error={start.error ?? stop.error ?? update.error} />
+      <ErrorText error={start.error ?? stop.error ?? restart.error ?? update.error} />
       {env.manage && (
         <div className="row" style={{ gap: 8, marginTop: 14 }}>
           <button className="btn" onClick={() => setConsole(true)}>Console output</button>

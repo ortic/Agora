@@ -41,6 +41,7 @@ export function CloudAdmin() {
           {envs.data.running} of at most {envs.data.maxRunning} running.
         </p>
       )}
+      {envs.data && <RestartAll envs={envs.data.envs} />}
       {envs.data?.envs.length === 0 && <div className="faint">None yet.</div>}
       {!!envs.data?.envs.length && (
         <div className="table-wrap">
@@ -67,9 +68,36 @@ export function CloudAdmin() {
   )
 }
 
+/** Running environments with an older size than the settings', restarted in one go. */
+function RestartAll({ envs }: { envs: CloudEnv[] }) {
+  const qc = useQueryClient()
+  const restart = useMutation({
+    mutationFn: () => api.post<{ restarted: number }>('/admin/cloud/restart'),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-cloud'] }),
+  })
+  const n = envs.filter((e) => e.restartToApply).length
+  if (!n) return null
+  return (
+    <div className="banner" style={{ marginBottom: 12 }}>
+      {n === 1 ? 'One running environment has' : `${n} running environments have`} an older size than the settings give them; a restart applies it. What runs in them
+      (dev servers, background jobs, an answer being written) ends.{' '}
+      <button
+        className="btn"
+        style={{ marginLeft: 6 }}
+        disabled={restart.isPending}
+        onClick={() => confirm(`Restart ${n === 1 ? 'it' : `these ${n} environments`} now?`) && restart.mutate()}
+      >
+        Restart {n === 1 ? 'it' : 'them'}
+      </button>
+      <ErrorText error={restart.error} />
+    </div>
+  )
+}
+
 function EnvRow({ env }: { env: CloudEnv }) {
   const qc = useQueryClient()
   const done = () => qc.invalidateQueries({ queryKey: ['admin-cloud'] })
+  const restart = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/restart`), onSuccess: done })
   const stop = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/stop`), onSuccess: done })
   const del = useMutation({ mutationFn: () => api.del(`/cloud/envs/${env.id}`), onSuccess: done })
   const [showConsole, setConsole] = useState(false)
@@ -84,11 +112,23 @@ function EnvRow({ env }: { env: CloudEnv }) {
       <td title={env.detail ?? undefined}>
         <StatusBadge env={env} />
       </td>
-      <td className="faint" style={{ whiteSpace: 'nowrap' }}>{env.cpus} CPUs · {gib(env.memoryMib * 1024 ** 2)} · {env.diskGib} GiB</td>
+      <td className="faint" style={{ whiteSpace: 'nowrap' }}>
+        {env.cpus} CPUs · {gib(env.memoryMib * 1024 ** 2)} · {env.diskGib} GiB
+        {env.restartToApply && (
+          <span className="badge warn" style={{ marginLeft: 6 }} title={`At its next start: ${env.settingsSize.cpus} CPUs · ${gib(env.settingsSize.memoryMib * 1024 ** 2)} · ${env.settingsSize.diskGib} GiB`}>
+            restart to apply
+          </span>
+        )}
+      </td>
       <td className="faint">{gib(env.diskUsedBytes)}</td>
       <td className="faint" style={{ whiteSpace: 'nowrap' }}>{ago(env.lastUsedAt)}</td>
       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
         <button className="btn small ghost" onClick={() => setConsole(true)}>Console</button>
+        {env.restartToApply && (
+          <button className="btn small ghost" disabled={restart.isPending} onClick={() => confirm('Restart it with the new size? What runs in it ends.') && restart.mutate()}>
+            Restart
+          </button>
+        )}
         {up && <button className="btn small ghost" disabled={stop.isPending} onClick={() => stop.mutate()}>Stop</button>}
         <button
           className="btn small ghost danger"
@@ -97,7 +137,7 @@ function EnvRow({ env }: { env: CloudEnv }) {
         >
           Delete
         </button>
-        <ErrorText error={stop.error ?? del.error} />
+        <ErrorText error={restart.error ?? stop.error ?? del.error} />
         {showConsole && <ConsoleDialog env={env} onClose={() => setConsole(false)} />}
       </td>
     </tr>
@@ -162,6 +202,7 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
     onSuccess: () => {
       setDirty(false)
       qc.invalidateQueries({ queryKey: ['admin-desktop'] })
+      qc.invalidateQueries({ queryKey: ['admin-cloud'] })
       qc.invalidateQueries({ queryKey: ['cloud'] })
     },
   })
@@ -228,9 +269,12 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
             </label>
           </div>
           <div className="two-col">
+            <p className="faint" style={{ gridColumn: '1 / -1', margin: 0, fontSize: 13 }}>
+              The size applies to every environment the next time it starts; running ones keep theirs until they are restarted (below, or on their owner's page).
+            </p>
             {num('Processors', 'cpus')}
             {num('Memory (MiB)', 'memoryMib')}
-            {num('Disk (GiB)', 'diskGib', 'Only what is written takes space on the server. Changes apply to environments made afterwards.')}
+            {num('Disk (GiB)', 'diskGib', 'Only what is written takes space on the server. A disk only grows: a smaller value leaves larger disks as they are.')}
             {num('Environments running at once', 'maxRunning', 'On this server, everyone together.')}
             {num('Seconds a command may run', 'commandTimeoutSecs', 'Commands started in the background have no limit.')}
             <label className="field">

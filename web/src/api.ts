@@ -245,6 +245,10 @@ export interface CloudEnv {
   lastError: string | null
   folders: { path: string; project: string | null; chats: boolean }[]
   runnerVersion: string | null
+  /** it runs with an older size than the settings give it: a restart applies them */
+  restartToApply: boolean
+  /** the size it gets at its next start */
+  settingsSize: { cpus: number; memoryMib: number; diskGib: number }
   jobs?: { id: string; command: string }[]
   publicKey?: string | null
   /** (administrators' list) */

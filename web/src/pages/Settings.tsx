@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Trash2 } from 'lucide-react'
+import { ChevronRight, KeyRound, Server, Trash2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { type Device } from '../api'
-import { ago, api, num, usd, type Budget, type Me } from '../api'
+import { ago, api, num, usd, type Budget, type CloudInfo, type Me } from '../api'
+import { gib, StatusBadge } from './Cloud'
 import { applyTheme, Bars, CopyButton, Dialog, ErrorText, getTheme, Meter, type Theme } from '../ui'
 import { Connections } from '../components/Connections'
 import { LANGUAGES, getSpeechPrefs, localVoices, read, setSpeechPrefs, stopReading, useReading } from '../speech'
@@ -86,6 +88,8 @@ export function SettingsPage({ me }: { me: Me }) {
           </div>
         )}
 
+        <CloudSummary />
+
         <Connections />
 
         <Devices show={me.desktop} />
@@ -117,6 +121,45 @@ export function SettingsPage({ me }: { me: Me }) {
 }
 
 /** The last `n` days, with zeros for days without usage. */
+/** The person's cloud environment in a line, with the way to its page. */
+function CloudSummary() {
+  const cloud = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
+  const d = cloud.data
+  if (!d || (!d.available && d.envs.length === 0)) return null
+  const own = d.envs.find((e) => e.kind === 'own')
+  const shared = d.envs.length - (own ? 1 : 0)
+  return (
+    <>
+      <h2>Cloud environment</h2>
+      <Link to="/cloud" className="card row" style={{ gap: 10, alignItems: 'center', color: 'inherit', textDecoration: 'none', marginBottom: 16 }}>
+        <Server size={18} />
+        <div className="grow">
+          {own ? (
+            <>
+              <b>Your environment</b> <StatusBadge env={own} />
+              {own.restartToApply && <span className="badge warn" style={{ marginLeft: 6 }}>restart to apply new size</span>}
+              {own.noticeAt && <span className="badge warn" style={{ marginLeft: 6 }}>is it still needed?</span>}
+              <div className="faint" style={{ fontSize: 13 }}>
+                {own.cpus} processors · {gib(own.memoryMib * 1024 ** 2)} memory · {gib(own.diskUsedBytes)} of {own.diskGib} GiB used
+                {shared > 0 && ` · ${shared === 1 ? 'one project environment' : `${shared} project environments`}`}
+              </div>
+            </>
+          ) : (
+            <>
+              <b>No environment yet</b>
+              <div className="faint" style={{ fontSize: 13 }}>
+                It is made the first time a chat works on the server (Server in the message box).
+                {shared > 0 && ` ${shared === 1 ? 'One project environment' : `${shared} project environments`}.`}
+              </div>
+            </>
+          )}
+        </div>
+        <ChevronRight size={18} className="faint" />
+      </Link>
+    </>
+  )
+}
+
 export function lastDays<T extends { day: string }>(n: number, rows: (T & { costUsd: number })[]): { day: string; costUsd: number }[] {
   const by = new Map(rows.map((r) => [r.day, r.costUsd]))
   const out = []

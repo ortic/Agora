@@ -190,9 +190,10 @@ export function CloudEnvironment() {
       <Section title="Keeping it running, and when it stops">
         <ul>
           <li>It stops after a while without use (your organization decides how long); its disk stays, and the next answer that needs it starts it again. What ran in the background ends when it stops.</li>
-          <li>For a dev server or a job that has to go on, tick <b>Keep it running</b> on <Link to="/cloud">Cloud environment</Link>. It then also comes back after the server restarts.</li>
+          <li>For a dev server or a job that has to go on, tick <b>Keep it running</b> on <Link to="/cloud">its page</Link> (under <b>Settings & usage → Cloud environment</b>). It then also comes back after the server restarts.</li>
           <li>When it hasn't been used for weeks you are asked on its page whether you still need it. Without an answer it is deleted some days later, with everything in it: push what you want to keep.</li>
           <li>You can stop, start and delete it on its page, see what runs in the background, and read its console output when it doesn't start.</li>
+          <li>When your organization gives environments more processors, memory or disk, yours gets them the next time it starts. While it runs, its page offers <b>Restart now</b> to apply them at once.</li>
         </ul>
       </Section>
       <Section title="Projects with an environment of their own">

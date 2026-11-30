@@ -23,6 +23,8 @@ import {
   Server,
   Shrink,
   FolderKanban,
+  FolderPlus,
+  Settings2,
   SlidersHorizontal,
   Square,
   Terminal,
@@ -101,7 +103,18 @@ export function ChatPage({ me }: { me: Me }) {
   const projectId = id ? chatProject : search.get('project')
   const projects = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects'), staleTime: 30_000 })
   const projectName = projects.data?.find((p) => p.id === projectId)?.name ?? (id && projectId === data.data?.chat.projectId ? data.data?.project : null)
-  const [pickProject, setPickProject] = useState(false)
+  // a chat moves to another project (or out of one); a new chat is started in it
+  const pickProject = (p: string | null) => {
+    if (p === projectId) return
+    if (!id) return setSearch(p ? { project: p } : {}, { replace: true })
+    api.patch(`/chats/${id}`, { projectId: p })
+      .then(() => {
+        setChatProject(p)
+        qc.invalidateQueries({ queryKey: ['chats'] })
+        qc.invalidateQueries({ queryKey: ['projects'] })
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+  }
   const loadedFor = useRef<string | null>(null)
 
   // load the chat into local state (once per chat)
@@ -291,22 +304,7 @@ export function ChatPage({ me }: { me: Me }) {
   return (
     <>
       <header className="chat-header">
-        {projectId && projectName ? (
-          <span className="project-chip">
-            <Link to={`/projects/${projectId}`} title="Open the project">
-              <FolderKanban size={15} /> {projectName}
-            </Link>
-            <button title="Move to another project, or out of this one" aria-label="Change the project" onClick={() => setPickProject(true)}>
-              <ChevronDown size={15} />
-            </button>
-          </span>
-        ) : (
-          !!projects.data?.length && (
-            <button className="btn ghost project-pick" title="Put this chat in a project" onClick={() => setPickProject(true)}>
-              <FolderKanban size={15} /> No project <ChevronDown size={15} />
-            </button>
-          )
-        )}
+        <ProjectMenu projects={projects.data ?? []} current={projectId} currentName={projectName} onPick={pickProject} />
         <div className="grow chat-title" title={title}>{id ? title : ''}</div>
         <ModelPicker models={modelList} value={model} align="right" onChange={(m) => {
           setModelId(m.id)
@@ -422,24 +420,6 @@ export function ChatPage({ me }: { me: Me }) {
             />
           </div>
         </>
-      )}
-      {pickProject && (
-        <ProjectPicker
-          projects={projects.data ?? []}
-          current={projectId}
-          onClose={() => setPickProject(false)}
-          onPick={(p) => {
-            setPickProject(false)
-            if (!id) return setSearch(p ? { project: p } : {}, { replace: true })
-            api.patch(`/chats/${id}`, { projectId: p })
-              .then(() => {
-                setChatProject(p)
-                qc.invalidateQueries({ queryKey: ['chats'] })
-                qc.invalidateQueries({ queryKey: ['projects'] })
-              })
-              .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-          }}
-        />
       )}
       {showSettings && (
         <ChatSettings
@@ -1075,24 +1055,66 @@ function PartView({ p, live }: { p: Part; live: boolean }) {
   )
 }
 
-function ProjectPicker({ projects, current, onClose, onPick }: { projects: ProjectSummary[]; current: string | null; onClose: () => void; onPick: (id: string | null) => void }) {
+/** The chat's project: a click lists the projects to move the chat to; each has a way to its page. */
+function ProjectMenu({ projects, current, currentName, onPick }: { projects: ProjectSummary[]; current: string | null; currentName: string | null | undefined; onPick: (id: string | null) => void }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', esc)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', esc)
+    }
+  }, [open])
+  const pick = (p: string | null) => {
+    setOpen(false)
+    onPick(p)
+  }
+  const named = !!current && !!currentName
   return (
-    <Dialog title="Project of this chat" onClose={onClose}>
-      <p className="muted" style={{ marginTop: 0 }}>A chat in a project is answered with the project's instructions and files, from the next message on.</p>
-      <div className="pick-list">
-        <button className={current ? '' : 'on'} onClick={() => onPick(null)}>No project</button>
-        {projects.map((p) => (
-          <button key={p.id} className={p.id === current ? 'on' : ''} onClick={() => onPick(p.id)}>
-            <FolderKanban size={15} /> {p.name}
-            {!p.mine && <span className="faint"> · shared by {p.owner}</span>}
-          </button>
-        ))}
-      </div>
-      <div className="actions">
-        <Link to="/projects" className="btn" onClick={onClose}>Manage projects</Link>
-        <button className="btn" onClick={onClose}>Close</button>
-      </div>
-    </Dialog>
+    <div className="model-picker project-menu" ref={ref}>
+      <button
+        className={`btn ghost project-pick${named ? ' on' : ''}`}
+        onClick={() => setOpen(!open)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title="The project of this chat: its instructions and files go with every answer"
+      >
+        <FolderKanban size={15} /> <span className="project-name">{named ? currentName : 'No project'}</span> <ChevronDown size={15} />
+      </button>
+      {open && (
+        <div className="menu" role="listbox">
+          <div className={`menu-item project-item${current ? '' : ' selected'}`}>
+            <button role="option" aria-selected={!current} className="grow" onClick={() => pick(null)}>
+              <span className="check">{!current && <Check size={14} />}</span> No project
+            </button>
+          </div>
+          {projects.map((p) => (
+            <div key={p.id} className={`menu-item project-item${p.id === current ? ' selected' : ''}`}>
+              <button role="option" aria-selected={p.id === current} className="grow" onClick={() => pick(p.id)} title="Move this chat to the project">
+                <span className="check">{p.id === current && <Check size={14} />}</span>
+                <span className="grow" style={{ minWidth: 0 }}>
+                  <span style={{ fontWeight: 600 }}>{p.name}</span>
+                  {!p.mine && <span className="sub"> · shared by {p.owner}</span>}
+                </span>
+              </button>
+              <Link to={`/projects/${p.id}`} className="icon-btn" title="The project's settings: instructions, files, repository" aria-label={`Settings of ${p.name}`} onClick={() => setOpen(false)}>
+                <Settings2 size={15} />
+              </Link>
+            </div>
+          ))}
+          <div className="menu-foot">
+            <Link to="/projects" onClick={() => setOpen(false)}>
+              <FolderPlus size={14} /> {projects.length ? 'All projects' : 'Create a project'}
+            </Link>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 

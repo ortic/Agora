@@ -134,6 +134,15 @@ impl Vm {
         String::from_utf8_lossy(&cmdline).contains(&self.name()).then_some(pid)
     }
 
+    /// Processors and memory (MiB) the running VM was started with (from QEMU's command line).
+    pub fn running_size(&self) -> Option<(u32, u32)> {
+        let pid = self.pid()?;
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let args: Vec<String> = cmdline.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok());
+        Some((after("-smp")?, after("-m")?))
+    }
+
     pub fn disk_exists(&self) -> bool {
         self.dir.join(DISK).exists()
     }
@@ -176,6 +185,15 @@ impl Vm {
             )
             .await?;
             std::fs::rename(&tmp, self.dir.join(DISK)).map_err(|e| e.to_string())?;
+        } else {
+            // a disk made smaller than the settings now want grows (its file system follows at boot)
+            let disk = self.dir.join(DISK).to_string_lossy().to_string();
+            let info: Value = serde_json::from_str(&run(&cfg.qemu_img, &["info", "--output=json", "-U", &disk]).await?).map_err(|e| e.to_string())?;
+            let want = spec.disk_gib as u64 * 1024 * 1024 * 1024;
+            if info["virtual-size"].as_u64().is_some_and(|have| have < want) {
+                self.set_phase(Phase::Starting("Enlarging the disk".into()));
+                run(&cfg.qemu_img, &["resize", "-q", &disk, &format!("{}G", spec.disk_gib)]).await?;
+            }
         }
         self.set_phase(Phase::Starting("Starting the virtual machine".into()));
         let runner = runner_binary()?;

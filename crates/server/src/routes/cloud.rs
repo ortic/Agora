@@ -74,6 +74,9 @@ async fn env_json(state: &AppState, env: &Env, o: &Owner, cfg: &cloud::CloudConf
             "path": format!("{}/{f}", cloud::seed::PROJECTS), "project": p, "chats": f == cloud::CHATS_FOLDER && p.is_none(),
         })).collect::<Vec<_>>(),
         "runnerVersion": vm.runner_version.lock().expect("version").clone(),
+        // runs with an older size than the settings give it: a restart applies them
+        "restartToApply": cloud::needs_restart(state, env, cfg),
+        "settingsSize": { "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cloud::size(env, cfg).2 },
     });
     if detail && vm.is_ready() {
         out["jobs"] = json!(cloud::tools::jobs(&vm).await.into_iter().map(|(id, command)| json!({ "id": id, "command": command })).collect::<Vec<_>>());
@@ -155,6 +158,66 @@ pub async fn stop(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     cloud::stop(&state, id).await.map_err(ApiError::BadRequest)?;
     audit::log(&state, Some(&user), Some(&client), "cloud.stopped", Some(("cloud_env", id.to_string())), json!({ "reason": "manual" })).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The settings an environment is (re)started with: the person's, or for an administrator
+/// without the feature, the organization's.
+async fn settings_for(state: &AppState, user: &User) -> ApiResult<cloud::CloudConfig> {
+    match cloud::policy(state, user.id).await {
+        Some(c) => Ok(c),
+        None if user.is_admin() => Ok(cloud::config(state).await),
+        None => Err(ApiError::Denied("your organization doesn't give you a cloud environment".into())),
+    }
+}
+
+/// `POST /api/cloud/envs/{id}/restart`: shuts it down and starts it with today's settings
+/// (size), in the background. What runs in it ends.
+pub async fn restart(State(state): State<AppState>, CurrentUser(user): CurrentUser, client: Client, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    let (env, o) = visible(&state, &user, id).await?;
+    managed(&o)?;
+    let cfg = settings_for(&state, &user).await?;
+    audit::log(
+        &state,
+        Some(&user),
+        Some(&client),
+        "cloud.restarted",
+        Some(("cloud_env", id.to_string())),
+        json!({ "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cloud::size(&env, &cfg).2 }),
+    )
+    .await;
+    restart_in_background(&state, env, cfg);
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn restart_in_background(state: &AppState, env: Env, cfg: cloud::CloudConfig) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = cloud::restart(&state, &env, &cfg).await {
+            tracing::warn!(env = %env.id, "cloud environment didn't restart: {e}");
+        }
+    });
+}
+
+/// `POST /api/admin/cloud/restart`: restarts every running environment whose size isn't the
+/// settings' any more. Answers how many.
+pub async fn admin_restart(State(state): State<AppState>, AdminUser(admin): AdminUser, client: Client) -> ApiResult<Json<Value>> {
+    let cfg = cloud::config(&state).await;
+    let envs: Vec<Env> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {ENV_COLUMNS} FROM cloud_envs e"))).fetch_all(&state.db).await?;
+    let mut n = 0;
+    for env in envs.into_iter().filter(|e| cloud::needs_restart(&state, e, &cfg)) {
+        audit::log(
+            &state,
+            Some(&admin),
+            Some(&client),
+            "cloud.restarted",
+            Some(("cloud_env", env.id.to_string())),
+            json!({ "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cloud::size(&env, &cfg).2, "reason": "settings" }),
+        )
+        .await;
+        restart_in_background(&state, env, cfg.clone());
+        n += 1;
+    }
+    Ok(Json(json!({ "restarted": n })))
 }
 
 #[derive(Deserialize)]

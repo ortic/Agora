@@ -398,7 +398,7 @@ export function CloudAdmin() {
           head={['Setting', 'What it decides']}
           rows={[
             ['Who', 'Nobody, everyone, or chosen groups. Withdrawn access stops the tools at once, even in an answer that is being written.'],
-            ['Size', 'Processors, memory and disk of new environments (existing ones keep theirs), and how many may run at once.'],
+            ['Size', 'Processors, memory and disk of every environment, applied when it starts (a disk only grows), and how many may run at once. Running ones with an older size are marked under Environments, where one click restarts them.'],
             ['Network', 'Whether environments reach the network (user-mode networking: out to the internet and your network, nothing reaches in).'],
             ['Confirmations', 'Whether people allow each command and file change in the chat.'],
             ['Stopping', 'After how many minutes without use an environment stops, and whether people may keep theirs running.'],

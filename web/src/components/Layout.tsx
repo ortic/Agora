@@ -61,10 +61,11 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
           <NavLink to="/projects" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
             <FolderKanban size={16} /> Projects
           </NavLink>
-          {cloud.data && (cloud.data.available || cloud.data.envs.length > 0) && (
+          {/* (it lives in the settings; here only while an environment needs an answer) */}
+          {cloud.data?.envs.some((e) => e.noticeAt && e.manage) && (
             <NavLink to="/cloud" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
               <Server size={16} /> Cloud environment
-              {cloud.data.envs.some((e) => e.noticeAt && e.manage) && <span className="badge warn" style={{ marginLeft: 'auto' }} title="An environment hasn't been used for long: is it still needed?">!</span>}
+              <span className="badge warn" style={{ marginLeft: 'auto' }} title="An environment hasn't been used for long: is it still needed?">!</span>
             </NavLink>
           )}
           <div className="sidebar-search">
