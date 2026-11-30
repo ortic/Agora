@@ -6,6 +6,7 @@ import { ConsoleDialog, gib, StatusBadge } from '../Cloud'
 import { AccessPicker, useGroups, type Group } from './Desktop'
 
 type Access = 'nobody' | 'all' | 'groups'
+type Image = { name: string; url: string }
 
 interface Feature {
   access: Access
@@ -20,7 +21,7 @@ export function CloudAdmin() {
   const desktop = useQuery({ queryKey: ['admin-desktop'], queryFn: () => api.get<{ features: Record<string, Feature> }>('/admin/desktop') })
   const envs = useQuery({
     queryKey: ['admin-cloud'],
-    queryFn: () => api.get<{ envs: CloudEnv[]; running: number; maxRunning: number }>('/admin/cloud'),
+    queryFn: () => api.get<{ envs: CloudEnv[]; running: number; maxRunning: number; images: Image[] }>('/admin/cloud'),
     refetchInterval: (q) => (q.state.data?.envs.some((e) => e.status === 'starting' || e.status === 'stopping') ? 2000 : 15_000),
   })
   const groups = useGroups()
@@ -33,7 +34,7 @@ export function CloudAdmin() {
         Every call is recorded like the desktop app's.
       </p>
       <ErrorText error={desktop.error ?? envs.error} />
-      {feature && <FeatureForm feature={feature} groups={groups.data ?? []} />}
+      {feature && envs.data && <FeatureForm feature={feature} groups={groups.data ?? []} images={envs.data.images} />}
       <h2 style={{ marginTop: 24 }}>Environments</h2>
       {envs.data && (
         <p className="muted" style={{ marginTop: 0 }}>
@@ -103,13 +104,13 @@ function EnvRow({ env }: { env: CloudEnv }) {
   )
 }
 
-function FeatureForm({ feature, groups }: { feature: Feature; groups: Group[] }) {
+function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Group[]; images: Image[] }) {
   const qc = useQueryClient()
   const c = feature.config
   const [f, setF] = useState({
     access: feature.access,
     groupIds: new Set(feature.groupIds),
-    image: text(c.image),
+    image: text(c.image, images[0]?.url),
     imageSha256: text(c.imageSha256),
     cpus: text(c.cpus, '2'),
     memoryMib: text(c.memoryMib, '4096'),
@@ -125,6 +126,9 @@ function FeatureForm({ feature, groups }: { feature: Feature; groups: Group[] })
     maxRunning: text(c.maxRunning, '20'),
   })
   const [dirty, setDirty] = useState(false)
+  // "Other" is a URL or a path of the admin's own; it stays chosen while its field is empty
+  const [other, setOther] = useState(() => !!f.image && !images.some((i) => i.url === f.image))
+  const preset = other ? '' : (images.find((i) => i.url === f.image)?.url ?? images[0]?.url ?? '')
   const set = (patch: Partial<typeof f>) => {
     setF({ ...f, ...patch })
     setDirty(true)
@@ -188,11 +192,36 @@ function FeatureForm({ feature, groups }: { feature: Feature; groups: Group[] })
       {f.access !== 'nobody' && (
         <>
           <div className="two-col">
-            <label className="field">
+            <div className="field">
               <span>System image</span>
-              <input className="input mono" value={f.image} onChange={(e) => set({ image: e.target.value })} />
-              <div className="hint">A cloud image (qcow2 or raw; Ubuntu or Debian) as a URL, downloaded once, or a path on the server. New environments start from it.</div>
-            </label>
+              <select
+                className="input"
+                aria-label="System image"
+                value={other ? 'other' : preset}
+                onChange={(e) => {
+                  if (e.target.value === 'other') {
+                    setOther(true)
+                    set({ image: '', imageSha256: '' })
+                  } else {
+                    setOther(false)
+                    set({ image: e.target.value, imageSha256: '' })
+                  }
+                }}
+              >
+                {images.map((i) => (
+                  <option key={i.url} value={i.url}>{i.name}</option>
+                ))}
+                <option value="other">Other: a URL or a path on the server…</option>
+              </select>
+              {other ? (
+                <input className="input mono" style={{ marginTop: 6 }} aria-label="Image URL or path" placeholder="https://…/image.qcow2 or /srv/images/…" value={f.image} onChange={(e) => set({ image: e.target.value })} autoFocus />
+              ) : (
+                <div className="hint mono" style={{ wordBreak: 'break-all' }}>{preset}</div>
+              )}
+              <div className="hint">
+                A cloud image with cloud-init and systemd (qcow2 or raw), downloaded once. New environments start from it; existing ones keep theirs. Older releases (Debian 12, Ubuntu 22.04, EL 9) don't work: their C library is too old for the runner.
+              </div>
+            </div>
             <label className="field">
               <span>Its SHA-256 (optional)</span>
               <input className="input mono" value={f.imageSha256} onChange={(e) => set({ imageSha256: e.target.value })} />

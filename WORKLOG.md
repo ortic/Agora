@@ -248,6 +248,18 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   browser yet; environments made before a change to the seed's systemd unit keep the old unit
   (cloud-init writes it once); `cloud.tool` input follows `auditContent` like `desktop.tool`
 
+### Cloud environments: system images and first-boot tools (2026-11-30)
+- Projects: the Repository field is always shown to the owner (it was hidden until the Cloud
+  feature was granted) and is in the New project dialog
+- Administration → Cloud: the system image is a dropdown of the usual cloud images for the
+  server's architecture (`cloud::images`: Ubuntu 26.04 — now the default — and 24.04, Debian 13,
+  Fedora 44, AlmaLinux 10, Rocky Linux 10) or Other (URL or path). Older releases are left out:
+  the runner (the server's binary) needs glibc 2.39. The model is told which system it is on
+- First boot (`seed.rs`, `/usr/local/sbin/agora-setup`): git before the runner starts, then
+  compilers, Python, Node.js/npm, yarn, pnpm, ripgrep, jq and the like (apt, dnf with EPEL/CRB
+  on EL, zypper; missing packages skipped); the model is told to `cloud-init status --wait`
+  rather than install in parallel. `vm_end_to_end` checks the tools with `AGORA_TEST_SETUP=1`
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

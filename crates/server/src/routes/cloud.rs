@@ -238,5 +238,6 @@ pub async fn admin_list(State(state): State<AppState>, AdminUser(_): AdminUser) 
         out.push(j);
     }
     let running = state.cloud.iter().filter(|e| e.value().pid().is_some()).count();
-    Ok(Json(json!({ "envs": out, "running": running, "maxRunning": cfg.max_running })))
+    let images: Vec<Value> = cloud::images().into_iter().map(|(name, url)| json!({ "name": name, "url": url })).collect();
+    Ok(Json(json!({ "envs": out, "running": running, "maxRunning": cfg.max_running, "images": images })))
 }

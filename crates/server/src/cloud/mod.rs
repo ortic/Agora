@@ -47,7 +47,7 @@ pub const CHATS_FOLDER: &str = "chats";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CloudConfig {
-    /// The system new environments start from: a cloud image (qcow2 or raw; Ubuntu, Debian),
+    /// The system new environments start from: a cloud image (qcow2 or raw; see [`images`]),
     /// as a URL (downloaded once) or a path on the server.
     pub image: String,
     /// The image's SHA-256, checked after the download (optional).
@@ -75,11 +75,30 @@ pub struct CloudConfig {
     pub max_running: u32,
 }
 
+/// The usual cloud images, for this server's architecture: (name, URL). Only releases whose
+/// glibc runs the runner (the server's own binary, built on a current system) are listed.
+pub fn images() -> Vec<(&'static str, String)> {
+    let arm = std::env::consts::ARCH == "aarch64";
+    let (deb, rpm) = if arm { ("arm64", "aarch64") } else { ("amd64", "x86_64") };
+    vec![
+        ("Ubuntu 26.04 LTS", format!("https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-{deb}.img")),
+        ("Ubuntu 24.04 LTS", format!("https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-{deb}.img")),
+        ("Debian 13 (trixie)", format!("https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-{deb}.qcow2")),
+        ("Fedora 44", format!("https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/{rpm}/images/Fedora-Cloud-Base-Generic-44-1.7.{rpm}.qcow2")),
+        ("AlmaLinux 10", format!("https://repo.almalinux.org/almalinux/10/cloud/{rpm}/images/AlmaLinux-10-GenericCloud-latest.{rpm}.qcow2")),
+        ("Rocky Linux 10", format!("https://dl.rockylinux.org/pub/rocky/10/images/{rpm}/Rocky-10-GenericCloud-Base.latest.{rpm}.qcow2")),
+    ]
+}
+
+/// The name of a listed image, for the model and the pages.
+pub fn image_name(url: &str) -> Option<&'static str> {
+    images().into_iter().find(|(_, u)| u == url).map(|(n, _)| n)
+}
+
 impl Default for CloudConfig {
     fn default() -> Self {
-        let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "amd64" };
         CloudConfig {
-            image: format!("https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-{arch}.img"),
+            image: images()[0].1.clone(),
             image_sha256: String::new(),
             cpus: 2,
             memory_mib: 4096,
@@ -395,8 +414,9 @@ impl Target {
             (Some(p), false) => format!("the user's cloud environment, in the folder of the project \"{}\"", clip(p, 200)),
             (None, _) => "the user's cloud environment, in its folder for chats without a project".into(),
         };
+        let system = image_name(&self.env.image).map(|n| format!(" ({n})")).unwrap_or_default();
         let mut s = format!(
-            " You are working in {place}: a Linux virtual machine (Ubuntu) on the organization's Agora server, not on the user's computer. \
+            " You are working in {place}: a Linux virtual machine{system} on the organization's Agora server, not on the user's computer. \
              Your file and command tools act in the folder {} there, with paths relative to it; you may use sudo to install what you need. \
              Look at the code before you change it (collect_files gathers what a task is about in one call), keep changes small and in the project's style, \
              and check your work by building or running the tests when the project has them. The user sees every tool call{}. \
@@ -412,6 +432,12 @@ impl Target {
         );
         if !self.config.network {
             s.push_str(" It has no network access.");
+        } else {
+            s.push_str(
+                " Shortly after it was made, its first-boot setup installs git, compilers (gcc, make, cmake), Python, Node.js with npm, yarn and pnpm, \
+                 ripgrep, jq and the like; if one of them is missing, `sudo cloud-init status --wait` waits for the setup (log: /var/log/agora-setup.log) \
+                 instead of installing it in parallel.",
+            );
         }
         match info {
             Some(Ok(info)) => {
@@ -770,6 +796,16 @@ mod tests {
             assert!(!out.is_error, "{tool} failed");
         }
         println!("jobs: {:?}", super::tools::jobs(&vm).await);
+        assert!(info.note.as_deref().unwrap_or_default().contains("was cloned"), "{info:?}");
+        if std::env::var_os("AGORA_TEST_SETUP").is_some() {
+            // the first-boot setup: wait for it, then every tool it installs
+            let check = "sudo cloud-init status --wait >/dev/null; for t in git curl gcc g++ make cmake python3 pip3 node npm yarn pnpm rg jq zip unzip sqlite3 rsync; do command -v $t >/dev/null && echo \"ok $t\" || echo \"MISSING $t\"; done; node --version; tail -3 /var/log/agora-setup.log";
+            let out = ws
+                .run_tool("run_command", &serde_json::json!({ "command": check, "timeoutSecs": 3600, "checkAfterSecs": 3600 }), 3600, &cancel, &mut progress)
+                .await;
+            println!("--- setup\n{}", out.content);
+            assert!(!out.content.contains("MISSING"), "setup incomplete");
+        }
         let t = Instant::now();
         vm.stop(Duration::from_secs(120)).await.unwrap();
         println!("stopped after {:?}", t.elapsed());
