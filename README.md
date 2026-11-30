@@ -97,6 +97,25 @@ single sign-on, groups and budgets, web search, audit, Agora Desktop and the ser
 same as a document: [docs/agora-help.pdf](docs/agora-help.pdf).
 Keep `AGORA_SECRET_KEY` safe and unchanged: it encrypts provider keys and connector tokens.
 
+## Running it on your own machine (systemd)
+
+Without Docker: Agora as a systemd user service, rebuilt from your checkout in one command.
+Needs PostgreSQL (with a role named like your login and a database `agora`), Rust and Node.js,
+and lingering so it starts at boot without a login:
+
+```bash
+sudo -u postgres createuser $USER && sudo -u postgres createdb -O $USER agora
+sudo loginctl enable-linger $USER
+./scripts/deploy.sh --install   # writes ~/.config/agora/agora.env and the agora.service unit, builds, starts
+./scripts/deploy.sh             # every later deploy: build web app + server, swap the binary, restart
+```
+
+The binary and its data live in `~/.local/share/agora/`; the running version is only replaced
+after a successful build. Settings are in `~/.config/agora/agora.env` (back it up: it holds
+`AGORA_SECRET_KEY`); logs with `journalctl --user -u agora -f`. With [Tailscale](https://tailscale.com),
+`--install` sets the base URL to the machine's tailnet name; then serve it over HTTPS with
+`tailscale serve --bg --https=443 http://127.0.0.1:8790`.
+
 ## Claude Code as a model
 
 A provider of the kind **Claude Code** makes the server answer with `claude -p`: Claude Code's
