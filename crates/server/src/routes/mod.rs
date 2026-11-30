@@ -53,6 +53,8 @@ pub fn api() -> Router<AppState> {
         .route("/cloud/envs/{id}/restart", post(cloud::restart))
         .route("/cloud/envs/{id}/folders/{folder}", patch(cloud::update_folder))
         .route("/cloud/envs/{id}/console", get(cloud::console))
+        .route("/cloud/envs/{id}/login", get(cloud::login).post(cloud::renew_login))
+        .route("/cloud/envs/{id}/terminal", get(cloud::terminal))
         .route("/admin/cloud", get(cloud::admin_list))
         .route("/admin/cloud/restart", post(cloud::admin_restart))
         .route("/projects", get(projects::list).post(projects::create))

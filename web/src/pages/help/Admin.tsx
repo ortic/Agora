@@ -397,6 +397,11 @@ export function CloudAdmin() {
             its base URL is a <code>ts.net</code> name (the user it runs as must be Tailscale's operator: <code>sudo tailscale set --operator=$USER</code>): HTTPS with the
             machine's certificate, only for the tailnet, and without any sign-in of Agora's. Without Tailscale they are only on <code>127.0.0.1</code> of the server.
           </li>
+          <li>
+            <b>Terminal:</b> each machine's serial console (a login prompt) is a socket that the owner opens in the browser; it is also written to the console log.
+            The <code>agora</code> user gets a password, made by Agora per environment, kept encrypted, and set in the machine at every start. Opening the terminal
+            and making a new password are recorded (<code>cloud.terminal</code>, <code>cloud.password</code>).
+          </li>
           <li>Agora puts itself into each machine as its runner (through a seed disk read by cloud-init): there is no SSH and no network connection between the server and the machines, only a serial port.</li>
         </ul>
       </Section>

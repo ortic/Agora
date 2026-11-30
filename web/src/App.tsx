@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { api, canAudit, type Me } from './api'
@@ -10,6 +11,9 @@ import { DesktopLink } from './pages/DesktopLink'
 import { HelpPage } from './pages/Help'
 import { ProjectPage, ProjectsPage } from './pages/Projects'
 import { CloudPage } from './pages/Cloud'
+
+// (xterm.js is big: loaded when a terminal is opened)
+const TerminalPage = lazy(() => import('./pages/Terminal'))
 
 export function useMe() {
   return useQuery({ queryKey: ['me'], queryFn: () => api.get<Me>('/me'), staleTime: 60_000 })
@@ -34,6 +38,7 @@ export function App() {
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:id" element={<ProjectPage me={me.data!} />} />
         <Route path="/cloud" element={<CloudPage />} />
+        <Route path="/cloud/:id/terminal" element={<Suspense fallback={null}><TerminalPage /></Suspense>} />
         <Route path="/desktop/link" element={<DesktopLink />} />
         <Route path="/settings/*" element={<SettingsPage me={me.data!} />} />
         <Route path="/help/*" element={<HelpPage me={me.data!} />} />

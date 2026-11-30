@@ -445,3 +445,8 @@ table.guide-table td { width: 26%; line-height: 1.45; }
 .pick-list button { display: flex; align-items: center; gap: 8px; text-align: left; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; padding: 7px 10px; cursor: pointer; }
 .pick-list button:hover { background: var(--bg-hover); }
 .pick-list button.on { background: var(--bg-active); color: var(--accent-text); }
+
+/* ---- cloud environment terminal ---- */
+.terminal-box { height: calc(100vh - 190px); min-height: 320px; background: #111418; border-radius: 10px; padding: 8px; overflow: hidden; }
+.terminal-box .xterm { height: 100%; }
+@media (max-width: 860px) { .terminal-box { height: calc(100vh - 240px); } }

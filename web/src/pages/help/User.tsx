@@ -198,6 +198,11 @@ export function CloudEnvironment() {
           <li>For a dev server or a job that has to go on, tick <b>Keep it running</b> on <Link to="/cloud">its page</Link> (under <b>Settings & usage → Cloud environment</b>). It then also comes back after the server restarts.</li>
           <li>When it hasn't been used for weeks you are asked on its page whether you still need it. Without an answer it is deleted some days later, with everything in it: push what you want to keep.</li>
           <li>You can stop, start and delete it on its page, see what runs in the background, and read its console output when it doesn't start.</li>
+          <li>
+            <b>Terminal:</b> while it runs, <b>Terminal</b> on its page opens its console in the browser. Log in as <code>agora</code> with the password shown above the
+            terminal (<b>New password</b> makes another); <code>sudo</code> needs none. After logging in, <b>Fit size</b> tells the shell the window's size, for editors and
+            pagers. One person at a time can have it open.
+          </li>
           <li>When your organization gives environments more processors, memory or disk, yours gets them the next time it starts. While it runs, its page offers <b>Restart now</b> to apply them at once.</li>
         </ul>
       </Section>

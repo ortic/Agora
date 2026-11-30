@@ -267,6 +267,12 @@ pub async fn ensure_running(state: &AppState, env: &Env, cfg: &CloudConfig) -> R
                 .bind(env.id)
                 .execute(&state.db)
                 .await;
+            // the terminal's password, when there is one (a new disk doesn't have it yet)
+            if let Some(pw) = stored_password(state, env.id).await
+                && let Err(e) = set_password(&vm, &pw).await
+            {
+                tracing::warn!(env = %env.id, "the terminal's password can't be set: {e}");
+            }
             tracing::info!(env = %env.id, secs = started.elapsed().as_secs(), "cloud environment running");
         }
         Err(e) => {
@@ -314,10 +320,57 @@ async fn start_locked(state: &AppState, vm: &Arc<Vm>, env: &Env, cfg: &CloudConf
         hostname: hostname(env),
         forwards: {
             ports::assign(state, env.id).await;
-            ports::of_env(state, env.id).await.iter().map(|p| (p.port as u16, p.guest_port as u16)).collect()
+            // (a port something else holds would keep QEMU from starting at all)
+            let mut fwd = Vec::new();
+            for p in ports::of_env(state, env.id).await {
+                match std::net::TcpListener::bind(("127.0.0.1", p.port as u16)) {
+                    Ok(_) => fwd.push((p.port as u16, p.guest_port as u16)),
+                    Err(e) => tracing::warn!(env = %env.id, port = p.port, "the app port is taken on the server, so it isn't forwarded: {e}"),
+                }
+            }
+            fwd
         },
     };
     vm.start(&state.config, &spec, BOOT_TIMEOUT).await
+}
+
+/// The terminal's password of an environment, if it has one.
+async fn stored_password(state: &AppState, env: Uuid) -> Option<String> {
+    let sealed: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT console_password_enc FROM cloud_envs WHERE id = $1").bind(env).fetch_optional(&state.db).await.ok().flatten().flatten();
+    sealed.and_then(|s| state.secrets.decrypt(&s).ok())
+}
+
+/// The password the `agora` user logs in with on the environment's terminal: made when first
+/// asked for (or anew with `renew`), and set in the VM when it runs (else at its next start).
+pub async fn console_password(state: &AppState, env: Uuid, renew: bool) -> Result<String, String> {
+    if !renew && let Some(pw) = stored_password(state, env).await {
+        return Ok(pw);
+    }
+    let pw = new_password();
+    let sealed = state.secrets.encrypt(&pw).map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE cloud_envs SET console_password_enc = $2 WHERE id = $1").bind(env).bind(sealed).execute(&state.db).await.map_err(|e| e.to_string())?;
+    let vm = vm(state, env);
+    if vm.is_ready() {
+        set_password(&vm, &pw).await?;
+    }
+    Ok(pw)
+}
+
+/// Easy to type: four groups of four lowercase letters and digits (about 80 bits).
+fn new_password() -> String {
+    const CHARS: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut buf = [0u8; 16];
+    rand::fill(&mut buf);
+    let s: Vec<char> = buf.iter().map(|b| CHARS[*b as usize % CHARS.len()] as char).collect();
+    s.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+}
+
+async fn set_password(vm: &Vm, pw: &str) -> Result<(), String> {
+    let line = format!("{}:{pw}\n", seed::USER);
+    // (a new hash also lifts the lock cloud-init put on the password)
+    let r = vm.exec("sudo -n chpasswd", &[], Some(line.as_bytes()), None, Duration::from_secs(30)).await?;
+    if r.code == 0 { Ok(()) } else { Err(r.stderr.trim().to_string()) }
 }
 
 /// The size an environment starts with: today's settings, but its disk never shrinks.
@@ -877,6 +930,33 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&got.stdout).trim(), want, "port {port}: {}", String::from_utf8_lossy(&got.stderr));
         }
         println!("app ports forwarded");
+        // the terminal: log in on the serial console with a password set like the server does
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let pw = super::new_password();
+            super::set_password(&vm, &pw).await.unwrap();
+            let mut con = vm.terminal().await.unwrap();
+            let mut seen = String::new();
+            let mut buf = [0u8; 4096];
+            let mut until = async |con: &mut tokio::net::UnixStream, seen: &mut String, want: &str| {
+                let end = Instant::now() + Duration::from_secs(180);
+                while !seen.contains(want) {
+                    assert!(Instant::now() < end, "no {want:?} on the terminal; it showed:\n{seen}");
+                    if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(2), con.read(&mut buf)).await {
+                        seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    }
+                }
+            };
+            con.write_all(b"\r").await.unwrap();
+            until(&mut con, &mut seen, "login:").await;
+            con.write_all(b"agora\r").await.unwrap();
+            until(&mut con, &mut seen, "assword:").await;
+            con.write_all(format!("{pw}\r").as_bytes()).await.unwrap();
+            until(&mut con, &mut seen, "$ ").await;
+            con.write_all(b"echo term-$((40+2)) $(whoami)\r").await.unwrap();
+            until(&mut con, &mut seen, "term-42 agora").await;
+            println!("terminal login works");
+        }
         assert!(info.note.as_deref().unwrap_or_default().contains("was cloned"), "{info:?}");
         if std::env::var_os("AGORA_TEST_SETUP").is_some() {
             // the first-boot setup: wait for it, then every tool it installs

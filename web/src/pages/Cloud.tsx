@@ -184,6 +184,11 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
       <ErrorText error={start.error ?? stop.error ?? restart.error ?? update.error} />
       {env.manage && (
         <div className="row" style={{ gap: 8, marginTop: 14 }}>
+          {env.status === 'running' && (
+            <Link to={`/cloud/${env.id}/terminal`} className="btn">
+              <Terminal size={14} /> Terminal
+            </Link>
+          )}
           <button className="btn" onClick={() => setConsole(true)}>Console output</button>
           <span className="grow" />
           <button className="btn danger" onClick={() => setDeleting(true)}>

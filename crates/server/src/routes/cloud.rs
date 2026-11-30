@@ -4,8 +4,10 @@
 //! project's owner. Administrators can do everything with every environment.
 
 use axum::Json;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -319,6 +321,81 @@ pub async fn delete(State(state): State<AppState>, CurrentUser(user): CurrentUse
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/cloud/envs/{id}/login`: the user and password of the environment's terminal (the
+/// password is made when first asked for).
+pub async fn login(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
+    let (env, o) = visible(&state, &user, id).await?;
+    managed(&o)?;
+    let password = cloud::console_password(&state, env.id, false).await.map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "user": cloud::seed::USER, "password": password })))
+}
+
+/// `POST /api/cloud/envs/{id}/login`: a new password for the terminal.
+pub async fn renew_login(State(state): State<AppState>, CurrentUser(user): CurrentUser, client: Client, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
+    let (env, o) = visible(&state, &user, id).await?;
+    managed(&o)?;
+    let password = cloud::console_password(&state, env.id, true).await.map_err(ApiError::BadRequest)?;
+    audit::log(&state, Some(&user), Some(&client), "cloud.password", Some(("cloud_env", id.to_string())), json!({})).await;
+    Ok(Json(json!({ "user": cloud::seed::USER, "password": password })))
+}
+
+/// `GET /api/cloud/envs/{id}/terminal`: a WebSocket to the environment's serial console (its
+/// login prompt): what is typed goes in, what it prints comes back, as binary messages.
+pub async fn terminal(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    client: Client,
+    Path(id): Path<Uuid>,
+    upgrade: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let (env, o) = visible(&state, &user, id).await?;
+    managed(&o)?;
+    let vm = cloud::vm(&state, env.id);
+    let console = vm.terminal().await.map_err(ApiError::BadRequest)?;
+    audit::log(&state, Some(&user), Some(&client), "cloud.terminal", Some(("cloud_env", id.to_string())), json!({})).await;
+    cloud::touch(&state, env.id).await;
+    Ok(upgrade.on_upgrade(move |socket| bridge(socket, console)))
+}
+
+async fn bridge(socket: WebSocket, console: tokio::net::UnixStream) {
+    use futures::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut sink, mut stream) = socket.split();
+    let (mut from_vm, mut to_vm) = console.into_split();
+    let out = async {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match from_vm.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if sink.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = sink.send(Message::Close(None)).await;
+    };
+    let input = async {
+        while let Some(Ok(m)) = stream.next().await {
+            let bytes = match m {
+                Message::Binary(b) => b.to_vec(),
+                Message::Text(t) => t.as_bytes().to_vec(),
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            if to_vm.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+    };
+    // whichever side ends first ends the connection (and frees the console for the next one)
+    tokio::select! {
+        _ = out => {}
+        _ = input => {}
+    }
 }
 
 /// `GET /api/cloud/envs/{id}/console`: the end of the VM's console output (why it doesn't start).

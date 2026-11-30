@@ -95,6 +95,8 @@ const RUNNER_SOCKET: &str = "r.sock";
 const QMP_SOCKET: &str = "q.sock";
 const PID_FILE: &str = "qemu.pid";
 const CONSOLE: &str = "console.log";
+/// The serial console's socket (a login prompt): what it prints also goes to [`CONSOLE`].
+const TERMINAL_SOCKET: &str = "t.sock";
 pub const DISK: &str = "disk.qcow2";
 const SEED: &str = "seed.iso";
 
@@ -205,7 +207,7 @@ impl Vm {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("the seed disk can't be written: {e}"))?;
-        for f in [RUNNER_SOCKET, QMP_SOCKET, PID_FILE] {
+        for f in [RUNNER_SOCKET, QMP_SOCKET, TERMINAL_SOCKET, PID_FILE] {
             let _ = std::fs::remove_file(self.dir.join(f));
         }
         let args = self.qemu_args(cfg, spec)?;
@@ -258,7 +260,9 @@ impl Vm {
         push(&["-chardev", &format!("socket,id=runner,path={RUNNER_SOCKET},server=on,wait=off")]);
         push(&["-device", &format!("virtserialport,chardev=runner,name={}", crate::cloud::runner::PORT_NAME)]);
         push(&["-qmp", &format!("unix:{QMP_SOCKET},server=on,wait=off")]);
-        push(&["-serial", &format!("file:{CONSOLE}"), "-pidfile", PID_FILE, "-daemonize"]);
+        // the serial console: a terminal for people (one connection at a time), also logged
+        push(&["-chardev", &format!("socket,id=con0,path={TERMINAL_SOCKET},server=on,wait=off,logfile={CONSOLE},logappend=on")]);
+        push(&["-serial", "chardev:con0", "-pidfile", PID_FILE, "-daemonize"]);
         Ok(a)
     }
 
@@ -436,6 +440,17 @@ impl Vm {
         write.write_all(format!("{{\"execute\":\"{command}\"}}\n").as_bytes()).await.map_err(|e| e.to_string())?;
         let _ = tokio::time::timeout(step, lines.next_line()).await;
         Ok(())
+    }
+
+    /// The serial console of the running VM (its login prompt), to type into and read from.
+    /// QEMU takes one connection at a time.
+    pub async fn terminal(&self) -> Result<UnixStream, String> {
+        if self.pid().is_none() {
+            return Err("the environment isn't running".into());
+        }
+        UnixStream::connect(self.dir.join(TERMINAL_SOCKET))
+            .await
+            .map_err(|_| "this environment was started before it had a terminal: restart it once".to_string())
     }
 
     /// Runs a command of QEMU's human monitor and answers what it printed.

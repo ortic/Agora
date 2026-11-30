@@ -295,6 +295,20 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   live, both fetched through their ports; `hostfwd_add`/`remove` on the running environment
   (started before the network was named); `tailscale serve` on a test port and off again
 
+### Cloud environments: terminal, and deploys that killed VMs (2026-11-30)
+- `deploy.sh`'s unit had the default `KillMode=control-group`: every restart of Agora killed
+  the QEMU processes it had started (no clean shutdown). Now `KillMode=process` (also set in the
+  installed unit). An earlier check that the VM survived a deploy matched its own `pgrep -f`
+- Terminal: the serial console is a socket (`-chardev socket,…,logfile=console.log`), bridged to
+  a WebSocket (`GET /api/cloud/envs/{id}/terminal`, the owner only, one connection at a time)
+  and shown with xterm.js on `/cloud/:id/terminal` (loaded lazily). The `agora` user's password
+  is made per environment (`cloud_envs.console_password_enc`, migration 0010), shown above the
+  terminal with New password, and set with `chpasswd` at every start and when renewed. "Fit
+  size" sends `stty rows/cols`. VMs started before this need one restart for the socket
+- App ports that something else holds on the server are left out at start (QEMU would refuse
+  to start with them)
+- Verified with `vm_end_to_end` (KVM): password set, login on the socket, a command run
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

@@ -46,6 +46,8 @@ WorkingDirectory=$APP_DIR
 EnvironmentFile=$ENV_FILE
 ExecStart=$APP_DIR/agora serve
 Restart=always
+# only Agora itself: the cloud environments (QEMU) it started keep running across restarts
+KillMode=process
 RestartSec=3
 
 [Install]
