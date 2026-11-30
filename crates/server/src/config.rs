@@ -97,6 +97,17 @@ pub struct Config {
     #[arg(long, env = "AGORA_CLOUD_ACCEL", default_value = "kvm")]
     pub cloud_accel: String,
 
+    /// Ports of the server for the cloud environments' apps (`8401-8499`): every project's folder
+    /// gets one, which leads to a port in its environment (443 unless changed). Empty: none.
+    #[arg(long, env = "AGORA_CLOUD_PORTS", default_value = "8401-8499")]
+    pub cloud_ports: String,
+
+    /// How those ports are reached: `tailscale` (`tailscale serve`, HTTPS on the machine's
+    /// tailnet name; the user Agora runs as must be tailscale's operator), `none` (only on
+    /// 127.0.0.1 of the server), or `auto` (tailscale when the base URL is a ts.net name).
+    #[arg(long, env = "AGORA_CLOUD_PUBLISH", default_value = "auto")]
+    pub cloud_publish: String,
+
     /// UEFI firmware for cloud environments on ARM (e.g. /usr/share/AAVMF/AAVMF_CODE.fd).
     #[arg(long, env = "AGORA_CLOUD_FIRMWARE")]
     pub cloud_firmware: Option<PathBuf>,

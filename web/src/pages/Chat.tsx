@@ -966,6 +966,12 @@ function PartView({ p, live }: { p: Part; live: boolean }) {
         ) : p.status === 'ready' ? (
           <span>
             Working in <Link to="/cloud">{where}</Link>, in <code>{p.folder}</code>
+            {p.app && (
+              <>
+                {' '}· web app (port {p.app.guestPort}):{' '}
+                {p.app.localOnly ? <code>{p.app.address}</code> : <a href={p.app.address} target="_blank" rel="noreferrer">{p.app.address}</a>}
+              </>
+            )}
           </span>
         ) : (
           <span>

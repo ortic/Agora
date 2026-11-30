@@ -60,6 +60,8 @@ pub struct Spec {
     pub image: PathBuf,
     pub network: bool,
     pub hostname: String,
+    /// ports of the server (on 127.0.0.1) that lead to ports in the VM
+    pub forwards: Vec<(u16, u16)>,
 }
 
 /// How a script run in the VM ended.
@@ -247,7 +249,8 @@ impl Vm {
         push(&["-drive", &format!("file={DISK},if=virtio,format=qcow2,discard=unmap")]);
         push(&["-drive", &format!("file={SEED},if=virtio,format=raw,readonly=on")]);
         if spec.network {
-            push(&["-nic", "user,model=virtio-net-pci"]);
+            let fwd: String = spec.forwards.iter().map(|(host, guest)| format!(",hostfwd=tcp:127.0.0.1:{host}-:{guest}")).collect();
+            push(&["-nic", &format!("user,id=net0,model=virtio-net-pci{fwd}")]);
         } else {
             push(&["-nic", "none"]);
         }
@@ -433,6 +436,45 @@ impl Vm {
         write.write_all(format!("{{\"execute\":\"{command}\"}}\n").as_bytes()).await.map_err(|e| e.to_string())?;
         let _ = tokio::time::timeout(step, lines.next_line()).await;
         Ok(())
+    }
+
+    /// Runs a command of QEMU's human monitor and answers what it printed.
+    async fn hmp(&self, command: &str) -> Result<String, String> {
+        let stream = UnixStream::connect(self.dir.join(QMP_SOCKET)).await.map_err(|e| e.to_string())?;
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let step = Duration::from_secs(5);
+        let _greeting = tokio::time::timeout(step, lines.next_line()).await.map_err(|_| "QMP timeout")?;
+        write.write_all(b"{\"execute\":\"qmp_capabilities\"}\n").await.map_err(|e| e.to_string())?;
+        let _ = tokio::time::timeout(step, lines.next_line()).await;
+        let cmd = json!({ "execute": "human-monitor-command", "arguments": { "command-line": command } });
+        write.write_all(format!("{cmd}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+        // (events may come first)
+        loop {
+            let line = tokio::time::timeout(step, lines.next_line()).await.map_err(|_| "QMP timeout")?.map_err(|e| e.to_string())?.ok_or("QMP closed")?;
+            let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            if let Some(r) = v.get("return") {
+                return Ok(r.as_str().unwrap_or_default().to_string());
+            }
+            if let Some(e) = v.get("error") {
+                return Err(e["desc"].as_str().unwrap_or("QMP error").to_string());
+            }
+        }
+    }
+
+    /// Forwards port `host` of the server (on 127.0.0.1) to `guest` in the running VM, in place
+    /// of an earlier forward of that port.
+    pub async fn hostfwd(&self, host: u16, guest: u16) -> Result<(), String> {
+        // the user-mode network's name (`net0`; VMs started before it was named have another)
+        let info = self.hmp("info network").await?;
+        let net = info
+            .lines()
+            .find(|l| l.contains("type=user"))
+            .and_then(|l| l.trim().trim_start_matches('\\').trim().split(':').next().map(str::to_string))
+            .ok_or("the VM has no network")?;
+        let _ = self.hmp(&format!("hostfwd_remove {net} tcp:127.0.0.1:{host}")).await;
+        let out = self.hmp(&format!("hostfwd_add {net} tcp:127.0.0.1:{host}-:{guest}")).await?;
+        if out.trim().is_empty() { Ok(()) } else { Err(out.trim().to_string()) }
     }
 
     /// Removes the VM's disk and everything else of it (it must be stopped).

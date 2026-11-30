@@ -390,6 +390,13 @@ export function CloudAdmin() {
           <li>Access to <code>/dev/kvm</code> for the user Agora runs as (the <code>kvm</code> group; in a container: <code>--device /dev/kvm</code>). Without it, <code>AGORA_CLOUD_ACCEL=kvm:tcg</code> emulates the processor: it works, but slowly.</li>
           <li>Memory and disk for the environments that run at once. A disk only takes the space of what was written to it, but can grow to its full size.</li>
           <li>A system image, chosen from a list: Ubuntu 26.04 (the default) or 24.04, Debian 13, Fedora 44, AlmaLinux 10 or Rocky Linux 10, downloaded once to <code>AGORA_CLOUD_DIR/images</code>. Under <b>Other</b> give the URL of another cloud image (qcow2 or raw, with cloud-init and systemd) or a path on the server; older releases (Debian 12, Ubuntu 22.04, EL 9) don't work because their C library is too old for the runner. Give a SHA-256 to have the download checked. At its first boot an environment installs git (before anything else, so a project's repository can be cloned right away) and then the usual development tools: compilers (gcc, make, cmake), Python with pip and venv, Node.js with npm, yarn and pnpm, ripgrep, fd, jq, zip and sqlite; the log is <code>/var/log/agora-setup.log</code> in the environment. Without network access nothing is installed.</li>
+          <li>
+            <b>App ports:</b> every folder of an environment (a project's, or the one of chats without a project) gets a port of the server from{' '}
+            <code>AGORA_CLOUD_PORTS</code> (8401–8499), for good. It leads to port 443 in the environment (its owner can change that on its page), so a web app or a Docker
+            container started there opens at <code>https://&lt;the server's tailnet name&gt;:&lt;port&gt;/</code>. Agora publishes the ports with <code>tailscale serve</code> when
+            its base URL is a <code>ts.net</code> name (the user it runs as must be Tailscale's operator: <code>sudo tailscale set --operator=$USER</code>): HTTPS with the
+            machine's certificate, only for the tailnet, and without any sign-in of Agora's. Without Tailscale they are only on <code>127.0.0.1</code> of the server.
+          </li>
           <li>Agora puts itself into each machine as its runner (through a seed disk read by cloud-init): there is no SSH and no network connection between the server and the machines, only a serial port.</li>
         </ul>
       </Section>
@@ -399,7 +406,7 @@ export function CloudAdmin() {
           rows={[
             ['Who', 'Nobody, everyone, or chosen groups. Withdrawn access stops the tools at once, even in an answer that is being written.'],
             ['Size', 'Processors, memory and disk of every environment, applied when it starts (a disk only grows), and how many may run at once. Running ones with an older size are marked under Environments, where one click restarts them.'],
-            ['Network', 'Whether environments reach the network (user-mode networking: out to the internet and your network, nothing reaches in).'],
+            ['Network', 'Whether environments reach the network (user-mode networking: out to the internet and your network; from outside only the app ports reach in).'],
             ['Confirmations', 'Whether people allow each command and file change in the chat.'],
             ['Stopping', 'After how many minutes without use an environment stops, and whether people may keep theirs running.'],
             ['Cleaning up', 'After how many days without use the owner is asked whether it is still needed, and how many days later it is deleted without an answer.'],
@@ -414,6 +421,8 @@ export function CloudAdmin() {
             [<code>AGORA_CLOUD_DIR</code>, 'Where images and disks are kept (./data/cloud). Keep the path short: sockets live in it'],
             [<code>AGORA_CLOUD_ACCEL</code>, 'kvm, tcg (emulation) or kvm:tcg (KVM where it can be used) (kvm)'],
             [<><code>AGORA_QEMU</code>, <code>AGORA_QEMU_IMG</code></>, 'The QEMU programs (qemu-system-<architecture>, qemu-img)'],
+            [<code>AGORA_CLOUD_PORTS</code>, "The server's ports for the environments' apps, one per folder (8401-8499; empty: none)"],
+            [<code>AGORA_CLOUD_PUBLISH</code>, 'How they are reached: tailscale (tailscale serve, HTTPS on the tailnet name), none (127.0.0.1 only) or auto (tailscale with a ts.net base URL)'],
             [<code>AGORA_CLOUD_FIRMWARE</code>, 'UEFI firmware, needed on ARM servers (e.g. /usr/share/AAVMF/AAVMF_CODE.fd)'],
           ]}
         />

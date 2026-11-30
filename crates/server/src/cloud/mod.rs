@@ -14,6 +14,7 @@
 
 pub mod collect;
 pub mod iso;
+pub mod ports;
 pub mod runner;
 pub mod seed;
 pub mod tools;
@@ -311,6 +312,10 @@ async fn start_locked(state: &AppState, vm: &Arc<Vm>, env: &Env, cfg: &CloudConf
         image,
         network: cfg.network,
         hostname: hostname(env),
+        forwards: {
+            ports::assign(state, env.id).await;
+            ports::of_env(state, env.id).await.iter().map(|p| (p.port as u16, p.guest_port as u16)).collect()
+        },
     };
     vm.start(&state.config, &spec, BOOT_TIMEOUT).await
 }
@@ -347,6 +352,7 @@ pub async fn stop(state: &AppState, id: Uuid) -> Result<(), String> {
 /// Stops an environment and removes it with its disk.
 pub async fn delete(state: &AppState, id: Uuid) -> Result<(), String> {
     let vm = vm(state, id);
+    let published = ports::of_env(state, id).await;
     vm.stop(Duration::from_secs(10)).await?;
     {
         // a start that was under way has given up by now (or is still downloading the image)
@@ -356,6 +362,9 @@ pub async fn delete(state: &AppState, id: Uuid) -> Result<(), String> {
     }
     sqlx::query("DELETE FROM cloud_envs WHERE id = $1").bind(id).execute(&state.db).await.map_err(|e| e.to_string())?;
     state.cloud.remove(&id);
+    for p in published {
+        ports::unpublish(state, p.port).await;
+    }
     Ok(())
 }
 
@@ -423,6 +432,9 @@ pub struct Target {
     pub workspace: tools::Workspace,
     /// `None` until the answer has prepared it
     prepared: Mutex<Option<Result<tools::Info, String>>>,
+    /// the folder's app: the port in the environment, where people open it, and whether that
+    /// is only on the server itself (once prepared)
+    app: Mutex<Option<(i32, String, bool)>>,
 }
 
 impl Target {
@@ -470,6 +482,15 @@ impl Target {
                  instead of installing it in parallel.",
             );
         }
+        if let Some((guest, address, local)) = self.app.lock().expect("app").clone() {
+            let how = if guest == 443 { "HTTPS; a self-signed certificate is fine" } else { "plain HTTP" };
+            s.push_str(&format!(
+                " Web apps: what listens on port {guest} in the environment ({how}) is reachable for the user at {address}{}. Serve the app of this \
+                 folder there (a Docker container with `-p {guest}:<its port>`), and give the user that address when it runs. The user can change \
+                 the port in the environment on the environment's page in Agora.",
+                if local { " on the server itself (they need an SSH tunnel to it)" } else { "" }
+            ));
+        }
         match info {
             Some(Ok(info)) => {
                 if let Some(n) = &info.note {
@@ -506,9 +527,11 @@ impl Target {
     pub async fn prepare(&self, state: &AppState, publish: impl Fn(Value), cancel: &CancellationToken) {
         let id = format!("cloud-{}", self.env.id);
         let part = |status: &str, detail: Option<&str>| {
+            let app = self.app.lock().expect("app").clone();
             json!({ "type": "part", "part": {
                 "type": "cloud", "id": id, "status": status, "detail": detail, "envId": self.env.id,
-                "shared": self.shared, "project": self.project, "folder": self.workspace.root } })
+                "shared": self.shared, "project": self.project, "folder": self.workspace.root,
+                "app": app.map(|(guest, address, local)| json!({ "guestPort": guest, "address": address, "localOnly": local })) } })
         };
         let vm = self.workspace.vm.clone();
         let result = if vm.is_ready() {
@@ -537,6 +560,16 @@ impl Target {
             Ok(()) => self.workspace.prepare(self.git_url.as_deref()).await,
             Err(e) => Err(e),
         };
+        if prepared.is_ok() {
+            // a new folder gets its app port, forwarded at once
+            let given = ports::assign(state, self.env.id).await;
+            ports::forward_live(&vm, &given).await;
+            *self.app.lock().expect("app") = ports::of_env(state, self.env.id)
+                .await
+                .into_iter()
+                .find(|p| p.folder == self.folder)
+                .map(|p| (p.guest_port, ports::address(&state.config, p.port), ports::local_only(&state.config)));
+        }
         match &prepared {
             Ok(_) => publish(part("ready", None)),
             Err(e) => publish(part("error", Some(e))),
@@ -576,6 +609,7 @@ pub async fn session(state: &AppState, user: &User, project: Option<&crate::rout
         folder,
         env,
         prepared: Mutex::new(None),
+        app: Mutex::new(None),
         config: cfg,
     };
     let mut s = match desktop {
@@ -675,6 +709,7 @@ pub fn spawn(state: &AppState) {
                 vm.attach();
             }
         }
+        ports::restore(&state).await;
         tokio::time::sleep(Duration::from_secs(20)).await;
         loop {
             if let Err(e) = tend(&state).await {
@@ -802,6 +837,8 @@ mod tests {
             image: std::env::var("AGORA_TEST_IMAGE").unwrap().into(),
             network: true,
             hostname: "agora-e2e".into(),
+            // an app port given at start
+            forwards: vec![(18461, 8080)],
         };
         let t = Instant::now();
         vm.start(&cfg, &spec, Duration::from_secs(1200)).await.unwrap_or_else(|e| panic!("{e}\n{}", vm.console_tail(3000)));
@@ -827,6 +864,19 @@ mod tests {
             assert!(!out.is_error, "{tool} failed");
         }
         println!("jobs: {:?}", super::tools::jobs(&vm).await);
+        // app ports: the one given at start, and one added to the running VM
+        let serve = "mkdir -p /tmp/a /tmp/b && echo app-a > /tmp/a/index.html && echo app-b > /tmp/b/index.html \
+                     && (cd /tmp/a && nohup python3 -m http.server 8080 >/dev/null 2>&1 &) && (cd /tmp/b && nohup python3 -m http.server 8081 >/dev/null 2>&1 &) && sleep 2";
+        let out = ws.run_tool("run_command", &serde_json::json!({ "command": serve }), 60, &cancel, &mut progress).await;
+        assert!(!out.is_error, "{}", out.content);
+        vm.hostfwd(18462, 8081).await.unwrap();
+        // (and again: an earlier forward of the port is replaced)
+        vm.hostfwd(18462, 8081).await.unwrap();
+        for (port, want) in [(18461, "app-a"), (18462, "app-b")] {
+            let got = std::process::Command::new("curl").args(["-fsS", "--max-time", "10", &format!("http://127.0.0.1:{port}/")]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&got.stdout).trim(), want, "port {port}: {}", String::from_utf8_lossy(&got.stderr));
+        }
+        println!("app ports forwarded");
         assert!(info.note.as_deref().unwrap_or_default().contains("was cloned"), "{info:?}");
         if std::env::var_os("AGORA_TEST_SETUP").is_some() {
             // the first-boot setup: wait for it, then every tool it installs

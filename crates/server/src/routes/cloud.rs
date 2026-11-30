@@ -55,8 +55,9 @@ fn managed(o: &Owner) -> ApiResult<()> {
 async fn env_json(state: &AppState, env: &Env, o: &Owner, cfg: &cloud::CloudConfig, detail: bool) -> Value {
     let vm = cloud::vm(state, env.id);
     let phase = cloud::phase(state, env);
-    let folders: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT f.folder, p.name FROM cloud_folders f LEFT JOIN projects p ON p.id = f.project_id WHERE f.env_id = $1 ORDER BY f.created_at")
+    let folders: Vec<(String, Option<String>, Option<i32>, i32)> = sqlx::query_as(
+        "SELECT f.folder, p.name, f.port, f.guest_port FROM cloud_folders f LEFT JOIN projects p ON p.id = f.project_id WHERE f.env_id = $1 ORDER BY f.created_at",
+    )
             .bind(env.id)
             .fetch_all(&state.db)
             .await
@@ -70,9 +71,11 @@ async fn env_json(state: &AppState, env: &Env, o: &Owner, cfg: &cloud::CloudConf
         "stoppedAt": env.stopped_at, "noticeAt": env.notice_at,
         "deleteAt": env.notice_at.filter(|_| cfg.delete_after_days > 0).map(|t| t + chrono::Duration::days(cfg.delete_after_days as i64)),
         "lastError": env.last_error,
-        "folders": folders.iter().map(|(f, p)| json!({
-            "path": format!("{}/{f}", cloud::seed::PROJECTS), "project": p, "chats": f == cloud::CHATS_FOLDER && p.is_none(),
+        "folders": folders.iter().map(|(f, p, port, guest)| json!({
+            "name": f, "path": format!("{}/{f}", cloud::seed::PROJECTS), "project": p, "chats": f == cloud::CHATS_FOLDER && p.is_none(),
+            "port": port, "guestPort": guest, "address": port.map(|n| cloud::ports::address(&state.config, n)),
         })).collect::<Vec<_>>(),
+        "portsLocalOnly": cloud::ports::local_only(&state.config),
         "runnerVersion": vm.runner_version.lock().expect("version").clone(),
         // runs with an older size than the settings give it: a restart applies them
         "restartToApply": cloud::needs_restart(state, env, cfg),
@@ -218,6 +221,51 @@ pub async fn admin_restart(State(state): State<AppState>, AdminUser(admin): Admi
         n += 1;
     }
     Ok(Json(json!({ "restarted": n })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderBody {
+    guest_port: i32,
+}
+
+/// `PATCH /api/cloud/envs/{id}/folders/{folder}`: which port in the environment the folder's app
+/// port leads to.
+pub async fn update_folder(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    client: Client,
+    Path((id, folder)): Path<(Uuid, String)>,
+    Json(req): Json<FolderBody>,
+) -> ApiResult<StatusCode> {
+    let (env, o) = visible(&state, &user, id).await?;
+    managed(&o)?;
+    if !(1..=65535).contains(&req.guest_port) {
+        return Err(ApiError::bad("the port is between 1 and 65535"));
+    }
+    let port: Option<Option<i32>> = sqlx::query_scalar("UPDATE cloud_folders SET guest_port = $3 WHERE env_id = $1 AND folder = $2 RETURNING port")
+        .bind(id)
+        .bind(&folder)
+        .bind(req.guest_port)
+        .fetch_optional(&state.db)
+        .await?;
+    let port = port.ok_or(ApiError::NotFound("folder"))?;
+    if let Some(port) = port {
+        let p = cloud::ports::Port { folder: folder.clone(), port, guest_port: req.guest_port };
+        cloud::ports::forward_live(&cloud::vm(&state, env.id), std::slice::from_ref(&p)).await;
+        // (HTTPS on 443, plain HTTP elsewhere)
+        cloud::ports::publish(&state, port, req.guest_port).await;
+    }
+    audit::log(
+        &state,
+        Some(&user),
+        Some(&client),
+        "cloud.updated",
+        Some(("cloud_env", id.to_string())),
+        json!({ "folder": folder, "guestPort": req.guest_port }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

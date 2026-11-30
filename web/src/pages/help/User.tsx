@@ -184,6 +184,11 @@ export function CloudEnvironment() {
           <li>Every project gets a folder of its own in it, and chats without a project share one. With a <b>repository</b> set on the project's page, it is cloned into the folder the first time. For a private repository, add the environment's SSH key (on <Link to="/cloud">its page</Link>) to the repository as a deploy key.</li>
           <li>The model has the same tools as in Agora Desktop: collect, list, read, search, write and edit files, run commands (also in the background), read their output and stop them. It may use <code>sudo</code> to install what a project needs.</li>
           <li><b>Confirmations:</b> depending on your organization's settings you allow each command and file change in the chat (Allow or Decline under the call).</li>
+          <li>
+            <b>Web apps:</b> every project's folder has an address of its own, like <code>https://…ts.net:8401/</code>, shown on the environment's page and in the chat. It
+            leads to port 443 in the environment (HTTPS; a self-signed certificate is fine), or another port you choose on the page (then plain HTTP). Start the app there,
+            or a Docker container with <code>-p 443:&lt;its port&gt;</code>; the model knows the address and tells you. Everyone in your tailnet can open it.
+          </li>
           <li>The project's <code>AGENTS.md</code> (or <code>CLAUDE.md</code>) and its notes in <code>.agora/memory.md</code> are given to the model, as in Agora Desktop.</li>
         </ul>
       </Section>

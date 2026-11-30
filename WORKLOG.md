@@ -277,6 +277,24 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Cloud asked for but not given (`cloud::session` → None) is no longer silent: logged, and the
   model is told (`Job.cloud_unavailable`, any model)
 
+### Cloud environments: app ports (2026-11-30)
+- Every folder of an environment gets a port of the server from `AGORA_CLOUD_PORTS` (8401-8499),
+  for good (`cloud_folders.port`, migration 0009), leading to `guest_port` in the VM (443 unless
+  changed on the environment's page). QEMU forwards it on 127.0.0.1: in `-nic user,id=net0,
+  hostfwd=…` at start, and through the monitor (`hostfwd_add`) for a running VM when a folder gets
+  its port or the guest port changes; at Agora's start every running VM gets its forwards
+- Published with `tailscale serve --bg --https=<port>` (to `https+insecure://` for 443, `http://`
+  otherwise) when the base URL is a ts.net name (`AGORA_CLOUD_PUBLISH`); unpublished when the
+  environment is deleted. Needs the service user to be Tailscale's operator (it is here)
+- The model is told the folder's address and port; the chat's cloud line and the environment's
+  page show it. No sign-in of Agora's on app ports: tailnet-only
+- A wildcard domain (`*.apps.ortic.dev` → the Tailscale IP, Caddy with Cloudflare DNS-01, routing
+  by host name with a sign-in) was considered and put off: Caddy would have to take port 443 from
+  `tailscale serve`
+- Verified: `vm_end_to_end` (KVM) serves two apps in a VM, one forwarded at start and one added
+  live, both fetched through their ports; `hostfwd_add`/`remove` on the running environment
+  (started before the network was named); `tailscale serve` on a test port and off again
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

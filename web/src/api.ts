@@ -217,6 +217,8 @@ export interface CloudPart {
   shared: boolean
   project: string | null
   folder: string
+  /** where the folder's web app opens */
+  app?: { guestPort: number; address: string; localOnly: boolean } | null
 }
 
 /** A virtual machine on the server, the person's own or a shared project's. */
@@ -243,7 +245,19 @@ export interface CloudEnv {
   noticeAt: string | null
   deleteAt: string | null
   lastError: string | null
-  folders: { path: string; project: string | null; chats: boolean }[]
+  folders: {
+    name: string
+    path: string
+    project: string | null
+    chats: boolean
+    /** the folder's app port on the server, and where people open it */
+    port: number | null
+    address: string | null
+    /** the port in the environment it leads to */
+    guestPort: number
+  }[]
+  /** app addresses work only on the server itself (an SSH tunnel to them) */
+  portsLocalOnly: boolean
   runnerVersion: string | null
   /** it runs with an older size than the settings give it: a restart applies them */
   restartToApply: boolean

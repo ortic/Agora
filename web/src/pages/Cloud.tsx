@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Play, Server, Square, Terminal, Trash2 } from 'lucide-react'
+import { Globe, Play, Server, Square, Terminal, Trash2 } from 'lucide-react'
 import { ago, api, plural, type CloudEnv, type CloudInfo } from '../api'
 import { CopyButton, Dialog, ErrorText } from '../ui'
 
@@ -148,12 +148,16 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
       )}
       {env.folders.length > 0 && (
         <div style={{ marginTop: 12 }}>
-          <div className="muted" style={{ fontSize: 13, marginBottom: 4 }}>Folders</div>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 4 }}>Folders and their web apps</div>
           {env.folders.map((f) => (
-            <div key={f.path} style={{ fontSize: 13 }}>
-              <code>{f.path}</code> <span className="faint">{f.chats ? 'chats without a project' : f.project ?? '(project deleted)'}</span>
-            </div>
+            <FolderRow key={f.path} env={env} folder={f} />
           ))}
+          {env.folders.some((f) => f.port) && (
+            <div className="faint" style={{ fontSize: 12.5, marginTop: 6 }}>
+              What listens on the port in the environment (HTTPS on 443, a self-signed certificate is fine; plain HTTP on other ports) opens at the address
+              {env.portsLocalOnly ? ' on the server itself: reach it with an SSH tunnel' : ', for everyone in your tailnet'}. For Docker: <code>-p 443:&lt;the container's port&gt;</code>.
+            </div>
+          )}
         </div>
       )}
       {!!env.jobs?.length && (
@@ -189,6 +193,48 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
       )}
       {deleting && <DeleteDialog env={env} onClose={() => setDeleting(false)} />}
       {showConsole && <ConsoleDialog env={env} onClose={() => setConsole(false)} />}
+    </div>
+  )
+}
+
+function FolderRow({ env, folder: f }: { env: CloudEnv; folder: CloudEnv['folders'][number] }) {
+  const qc = useQueryClient()
+  const [editing, setEditing] = useState(false)
+  const [guest, setGuest] = useState(String(f.guestPort))
+  const save = useMutation({
+    mutationFn: () => api.patch(`/cloud/envs/${env.id}/folders/${f.name}`, { guestPort: Number(guest) }),
+    onSuccess: () => {
+      setEditing(false)
+      qc.invalidateQueries({ queryKey: ['cloud'] })
+    },
+  })
+  return (
+    <div style={{ fontSize: 13, padding: '3px 0' }}>
+      <code>{f.path}</code> <span className="faint">{f.chats ? 'chats without a project' : f.project ?? '(project deleted)'}</span>
+      {f.port && f.address && (
+        <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap', marginLeft: 12 }}>
+          <Globe size={12} className="faint" />
+          {env.portsLocalOnly ? <code>{f.address}</code> : <a href={f.address} target="_blank" rel="noreferrer">{f.address}</a>}
+          <span className="faint">→ port</span>
+          {editing ? (
+            <>
+              <input className="input" style={{ width: 80, height: 26 }} inputMode="numeric" value={guest} onChange={(e) => setGuest(e.target.value.replace(/\D/g, ''))} />
+              <button className="btn small" disabled={save.isPending || !guest} onClick={() => save.mutate()}>Save</button>
+              <button className="btn small ghost" onClick={() => setEditing(false)}>Cancel</button>
+            </>
+          ) : (
+            <>
+              <span className="faint">{f.guestPort} in the environment</span>
+              {env.manage && (
+                <button className="btn small ghost" onClick={() => setEditing(true)} title="Which port in the environment the address leads to">
+                  Change
+                </button>
+              )}
+            </>
+          )}
+          <ErrorText error={save.error} />
+        </div>
+      )}
     </div>
   )
 }
