@@ -28,6 +28,8 @@ pub struct Inner {
     pub mcp: crate::mcp::Pool,
     /// tool calls waiting for the person to allow them, by the call's id
     pub approvals: DashMap<String, crate::mcp::Pending>,
+    /// cloud environments this replica runs, by environment id
+    pub cloud: DashMap<Uuid, Arc<crate::cloud::vm::Vm>>,
     /// set on SIGTERM
     pub shutting_down: std::sync::atomic::AtomicBool,
 }
@@ -58,6 +60,7 @@ impl AppState {
                 mcp_runs: DashMap::new(),
                 mcp: Default::default(),
                 approvals: DashMap::new(),
+                cloud: DashMap::new(),
                 shutting_down: Default::default(),
             }),
         })

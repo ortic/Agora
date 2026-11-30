@@ -369,6 +369,7 @@ pub async fn admin_get(State(state): State<AppState>, AdminUser(_): AdminUser) -
         let mut full = match key.as_str() {
             "code" => serde_json::to_value(desktop::CodeConfig::default())?,
             "browser" => serde_json::to_value(desktop::BrowserConfig::default())?,
+            "cloud" => serde_json::to_value(crate::cloud::CloudConfig::default())?,
             _ => serde_json::to_value(desktop::GeneralConfig::default())?,
         };
         if let (Some(f), Some(c)) = (full.as_object_mut(), config.as_object()) {
@@ -449,6 +450,10 @@ pub async fn admin_put_feature(
                 return Err(ApiError::bad("approval is ask or auto"));
             }
             Some(serde_json::to_value(c)?)
+        }
+        ("cloud", Some(c)) => {
+            let c: crate::cloud::CloudConfig = serde_json::from_value(c)?;
+            Some(serde_json::to_value(c.clean().map_err(ApiError::BadRequest)?)?)
         }
         _ => return Err(ApiError::NotFound("feature")),
     };
@@ -694,7 +699,7 @@ pub async fn admin_tool_events(State(state): State<AppState>, AuditorUser(_): Au
         Option<i32>,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT t.id, t.created_at, t.user_id, u.email, t.chat_id, d.name, t.feature, t.connector, t.tool, t.input, t.status, t.error, t.result_chars, t.duration_ms
+        "SELECT t.id, t.created_at, t.user_id, u.email, t.chat_id, coalesce(d.name, CASE WHEN t.env_id IS NOT NULL THEN 'cloud environment' END), t.feature, t.connector, t.tool, t.input, t.status, t.error, t.result_chars, t.duration_ms
            FROM tool_events t LEFT JOIN users u ON u.id = t.user_id LEFT JOIN devices d ON d.id = t.device_id
           WHERE ($1::uuid IS NULL OR t.user_id = $1) AND ($2::text IS NULL OR t.feature = $2)
             AND ($3::text IS NULL OR t.tool ILIKE $3 OR t.input::text ILIKE $3 OR t.connector ILIKE $3)

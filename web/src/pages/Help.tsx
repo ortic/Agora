@@ -2,11 +2,11 @@ import type { ReactNode } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Printer } from 'lucide-react'
 import { canAdmin, canAudit, type Me } from '../api'
-import { Access, Audit, DesktopAdmin, McpServers, Server, SignIn, Sources } from './help/Admin'
+import { Access, Audit, CloudAdmin, DesktopAdmin, McpServers, Server, SignIn, Sources } from './help/Admin'
 import { Models } from './help/Models'
 import { Overview } from './help/Overview'
 import { serverAddress } from './help/parts'
-import { Api, Chatting, DesktopApp } from './help/User'
+import { Api, Chatting, CloudEnvironment, DesktopApp } from './help/User'
 
 interface Topic {
   slug: string
@@ -22,6 +22,7 @@ export function HelpPage({ me }: { me: Me }) {
   const all: Topic[] = [
     { slug: 'chat', title: 'Chatting', admin: false, body: <Chatting me={me} /> },
     { slug: 'desktop-app', title: 'Agora Desktop', admin: false, body: <DesktopApp me={me} /> },
+    { slug: 'cloud', title: 'Cloud environments', admin: false, body: <CloudEnvironment /> },
     { slug: 'api', title: 'Using the API', admin: false, body: <Api /> },
     { slug: 'overview', title: 'Overview: how it fits together', admin: true, body: <Overview admin={canAdmin(me.user)} /> },
     { slug: 'models', title: 'Ways to run models', admin: true, body: <Models admin={canAdmin(me.user)} /> },
@@ -31,6 +32,7 @@ export function HelpPage({ me }: { me: Me }) {
     { slug: 'mcp', title: 'Tools of your services (MCP)', admin: true, body: <McpServers /> },
     { slug: 'audit', title: 'Audit and retention', admin: true, body: <Audit /> },
     { slug: 'desktop', title: 'Agora Desktop: grants and control', admin: true, body: <DesktopAdmin /> },
+    { slug: 'cloud-admin', title: 'Cloud environments: the server side', admin: true, body: <CloudAdmin /> },
     { slug: 'server', title: 'Running the server', admin: true, body: <Server /> },
   ]
   const topics = all.filter((t) => oversight || !t.admin)

@@ -80,6 +80,27 @@ pub struct Config {
     #[arg(long, env = "AGORA_MCP_DIR", default_value = "./data/mcp")]
     pub mcp_dir: PathBuf,
 
+    /// Where cloud environments keep their system images and disks.
+    #[arg(long, env = "AGORA_CLOUD_DIR", default_value = "./data/cloud")]
+    pub cloud_dir: PathBuf,
+
+    /// The QEMU program that runs cloud environments (default: `qemu-system-<this machine's architecture>`).
+    #[arg(long, env = "AGORA_QEMU")]
+    pub qemu: Option<String>,
+
+    /// `qemu-img`, for the environments' disks.
+    #[arg(long, env = "AGORA_QEMU_IMG", default_value = "qemu-img")]
+    pub qemu_img: String,
+
+    /// How cloud environments are run: `kvm` (hardware virtualization, /dev/kvm), `tcg`
+    /// (emulation: works without KVM, but slowly), or `kvm:tcg` (KVM where it can be used).
+    #[arg(long, env = "AGORA_CLOUD_ACCEL", default_value = "kvm")]
+    pub cloud_accel: String,
+
+    /// UEFI firmware for cloud environments on ARM (e.g. /usr/share/AAVMF/AAVMF_CODE.fd).
+    #[arg(long, env = "AGORA_CLOUD_FIRMWARE")]
+    pub cloud_firmware: Option<PathBuf>,
+
     /// Log format: `text` or `json`.
     #[arg(long, env = "AGORA_LOG_FORMAT", default_value = "text")]
     pub log_format: String,

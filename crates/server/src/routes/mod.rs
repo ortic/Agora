@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod auth;
 pub mod chats;
+pub mod cloud;
 pub mod connectors;
 pub mod desktop;
 pub mod mcp;
@@ -44,6 +45,13 @@ pub fn api() -> Router<AppState> {
         .route("/speech/transcriptions", post(speech::transcribe))
         .route("/speech/audio", post(speech::speak))
         // projects: chats that belong together, with instructions and files
+        .route("/cloud", get(cloud::mine))
+        .route("/cloud/envs", post(cloud::create))
+        .route("/cloud/envs/{id}", patch(cloud::update).delete(cloud::delete))
+        .route("/cloud/envs/{id}/start", post(cloud::start))
+        .route("/cloud/envs/{id}/stop", post(cloud::stop))
+        .route("/cloud/envs/{id}/console", get(cloud::console))
+        .route("/admin/cloud", get(cloud::admin_list))
         .route("/projects", get(projects::list).post(projects::create))
         .route("/projects/{id}", get(projects::get).patch(projects::update).delete(projects::delete))
         .route("/projects/{id}/files", post(projects::add_file))

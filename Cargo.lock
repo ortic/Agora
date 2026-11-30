@@ -62,6 +62,7 @@ dependencies = [
  "ldap3",
  "openidconnect",
  "rand 0.10.4",
+ "regex",
  "reqwest",
  "rust-embed",
  "samael",

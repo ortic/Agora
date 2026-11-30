@@ -169,3 +169,37 @@ export function Api() {
     </>
   )
 }
+
+/** Cloud environments, for the person using one. */
+export function CloudEnvironment() {
+  return (
+    <>
+      <p className="muted">
+        A cloud environment is a virtual machine on this server, just yours, in which a model works on code for you: it reads and changes files and runs commands, like Agora
+        Desktop does in a dev container on your computer. It keeps running when your computer is off, so a dev server, a long build or a job can go on without you.
+      </p>
+      <Section title="Working in it">
+        <ul>
+          <li>Turn on <b>Server</b> under the message box (in the web app, or in Agora Desktop instead of <b>Code</b>). The answer starts the environment if it isn't running; the first start takes a minute or two, later ones a few seconds.</li>
+          <li>Every project gets a folder of its own in it, and chats without a project share one. With a <b>repository</b> set on the project's page, it is cloned into the folder the first time. For a private repository, add the environment's SSH key (on <Link to="/cloud">its page</Link>) to the repository as a deploy key.</li>
+          <li>The model has the same tools as in Agora Desktop: collect, list, read, search, write and edit files, run commands (also in the background), read their output and stop them. It may use <code>sudo</code> to install what a project needs.</li>
+          <li><b>Confirmations:</b> depending on your organization's settings you allow each command and file change in the chat (Allow or Decline under the call).</li>
+          <li>The project's <code>AGENTS.md</code> (or <code>CLAUDE.md</code>) and its notes in <code>.agora/memory.md</code> are given to the model, as in Agora Desktop.</li>
+        </ul>
+      </Section>
+      <Section title="Keeping it running, and when it stops">
+        <ul>
+          <li>It stops after a while without use (your organization decides how long); its disk stays, and the next answer that needs it starts it again. What ran in the background ends when it stops.</li>
+          <li>For a dev server or a job that has to go on, tick <b>Keep it running</b> on <Link to="/cloud">Cloud environment</Link>. It then also comes back after the server restarts.</li>
+          <li>When it hasn't been used for weeks you are asked on its page whether you still need it. Without an answer it is deleted some days later, with everything in it: push what you want to keep.</li>
+          <li>You can stop, start and delete it on its page, see what runs in the background, and read its console output when it doesn't start.</li>
+        </ul>
+      </Section>
+      <Section title="Projects with an environment of their own">
+        <p style={{ marginBottom: 0 }}>
+          The owner of a shared project can give it an environment of its own on the project's page. Everyone the project is shared with then works in the same machine and the same folder, so they see each other's changes and what runs there. Only the owner can keep it running or delete it.
+        </p>
+      </Section>
+    </>
+  )
+}

@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Search, Settings, Shield, Trash2 } from 'lucide-react'
-import { api, canAudit, type ChatSummary, type Me } from '../api'
+import { CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Search, Server, Settings, Shield, Trash2 } from 'lucide-react'
+import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api'
 import { Avatar } from '../ui'
 
 function groupOf(iso: string, pinned: boolean): string {
@@ -46,6 +46,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
     },
   })
   const user = me.user!
+  const cloud = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
   return (
     <div className={`shell${navOpen ? ' nav-open' : ''}`} onClick={(e) => navOpen && (e.target as HTMLElement).closest('a') && setNavOpen(false)}>
       <aside className="sidebar" aria-label="Chats">
@@ -60,6 +61,12 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
           <NavLink to="/projects" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
             <FolderKanban size={16} /> Projects
           </NavLink>
+          {cloud.data && (cloud.data.available || cloud.data.envs.length > 0) && (
+            <NavLink to="/cloud" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
+              <Server size={16} /> Cloud environment
+              {cloud.data.envs.some((e) => e.noticeAt && e.manage) && <span className="badge warn" style={{ marginLeft: 'auto' }} title="An environment hasn't been used for long: is it still needed?">!</span>}
+            </NavLink>
+          )}
           <div className="sidebar-search">
             <Search size={15} />
             <input className="input" placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search chats" />

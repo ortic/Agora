@@ -21,6 +21,7 @@ hex = "0.4"
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 openidconnect = "4.1.0"
 rand = "0.10"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 rust-embed = { version = "8", features = ["mime-guess"] }
 samael = { version = "0.0.22", optional = true }

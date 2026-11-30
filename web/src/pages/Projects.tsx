@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, FolderKanban, Image, MessageSquarePlus, Plus, Trash2, Upload, Users } from 'lucide-react'
-import { ago, api, plural, type ChatSummary, type Me, type Project, type ProjectSummary } from '../api'
+import { FileText, FolderKanban, Image, MessageSquarePlus, Plus, Server, Trash2, Upload, Users } from 'lucide-react'
+import { ago, api, plural, type ChatSummary, type Me, type CloudInfo, type Project, type ProjectSummary } from '../api'
 import { Dialog, ErrorText } from '../ui'
 
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1000))} kB`)
@@ -116,6 +116,7 @@ export function ProjectPage({ me }: { me: Me }) {
   const [uploading, setUploading] = useState(false)
   const removeFile = useMutation({ mutationFn: (file: string) => api.del<Project>(`/projects/${id}/files/${file}`), onSuccess: done })
   const picker = useRef<HTMLInputElement>(null)
+  const cloud = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
 
   async function upload(files: FileList | File[]) {
     setUploadError(null)
@@ -240,6 +241,40 @@ export function ProjectPage({ me }: { me: Me }) {
         {!p.mine && p.files.length === 0 && <div className="faint">None.</div>}
         {uploadError && <div className="banner error" style={{ marginTop: 10 }}>{uploadError}</div>}
         <ErrorText error={removeFile.error} />
+
+        {(cloud.data?.available || p.gitUrl || p.sharedEnv) && (
+          <>
+            <h2><Server size={16} style={{ verticalAlign: -2 }} /> On the server</h2>
+            <p className="muted" style={{ marginTop: 0 }}>
+              With <b>Server</b> on in the message box, models work on the project in a folder of a <Link to="/cloud">cloud environment</Link>: a virtual machine on the server
+              that keeps running when your computer is off.
+            </p>
+            <div className="field">
+              <span>Repository</span>
+              {p.mine ? (
+                <Editable
+                  key={p.gitUrl ?? ''}
+                  value={p.gitUrl ?? ''}
+                  label="Repository"
+                  placeholder="https://… or git@host:path (cloned into the folder the first time; optional)"
+                  onSave={(gitUrl) => update.mutate({ gitUrl })}
+                />
+              ) : (
+                <div className={p.gitUrl ? '' : 'faint'}>{p.gitUrl ? <code>{p.gitUrl}</code> : 'None: the folder starts empty.'}</div>
+              )}
+            </div>
+            {p.mine && (cloud.data?.config.sharedProjects || p.sharedEnv) ? (
+              <label className="check">
+                <input type="checkbox" checked={p.sharedEnv} disabled={update.isPending} onChange={(e) => update.mutate({ sharedEnv: e.target.checked })} />
+                <span>
+                  An environment of its own, which everyone it is shared with works in <span className="faint">(otherwise each person works in their own environment)</span>
+                </span>
+              </label>
+            ) : (
+              p.sharedEnv && <div className="muted">The project has an environment of its own: everyone it is shared with works in it.</div>
+            )}
+          </>
+        )}
 
         {p.mine && (
           <>

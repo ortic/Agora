@@ -169,6 +169,16 @@ browser ── /api (JSON, SSE) ──► agora (axum)
 - [ ] P2 Images (screenshots) as tool results
 - [ ] P2 People adding their own local connectors, if the admin allows it
 
+### 4.8a Cloud environments
+- [x] P1 A VM per person on the server (QEMU, KVM or emulation, from a cloud image), started at first use; Agora's own binary inside as the runner (seed disk, virtio-serial, no network between them); VMs survive restarts of Agora
+- [x] P1 The code tools of the desktop app acting in it (same tools and answers), a folder per project (fixed at first use), a repository cloned into it, AGENTS.md and project notes; Server toggle in the web app and in Agora Desktop
+- [x] P1 Feature `cloud` granted like the desktop features (image, size, network, approval, command limit, running at once); approvals in the chat (Allow/Decline)
+- [x] P1 Stopped when idle unless kept running; kept ones come back after a restart; owner asked after weeks without use (in the app), deleted without an answer; all of it audited (`cloud.*`)
+- [x] P1 Projects with an environment of their own, shared by everyone the project is shared with
+- [ ] P2 Several replicas: environments run on the replica that started them
+- [ ] P2 Reaching a dev server in an environment from the browser (a forwarded port)
+- [ ] P2 Per-environment sizes (an admin changes an existing one), disk snapshots
+
 ### 4.9 Operations
 - [x] P0 Single binary, embedded web app, `agora serve|migrate|verify-audit|healthcheck`
 - [ ] P0 Integration tests (mock provider, fresh database per test) in CI
@@ -185,7 +195,7 @@ browser ── /api (JSON, SSE) ──► agora (axum)
 `chats` · `messages` (tree: `parent_id`; `chats.leaf_id` = current branch) · `usage_events` ·
 `web_events` (searches + fetches) · `audit_events` (hash chain) · desktop: `desktop_features` ·
 `desktop_feature_groups` · `local_connectors` · `local_connector_groups` · `devices` ·
-`device_logins` · `tool_events`.
+`device_logins` · `tool_events` · cloud: `cloud_envs` · `cloud_folders`.
 
 ## 6. Security notes
 

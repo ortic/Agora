@@ -6,6 +6,7 @@ pub mod audit;
 pub mod auth;
 pub mod catalog;
 pub mod chat;
+pub mod cloud;
 pub mod config;
 pub mod connectors;
 pub mod crypto;

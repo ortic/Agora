@@ -192,10 +192,12 @@ pub struct Policy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserConfig>,
     pub connectors: Vec<LocalConnector>,
+    /// May work in a cloud environment on the server instead of on the computer?
+    pub cloud: bool,
 }
 
 /// `$1` = user id, `f` = desktop_features.
-const FEATURE_ACCESS: &str = "(f.access = 'all' OR (f.access = 'groups' AND EXISTS (
+pub(crate) const FEATURE_ACCESS: &str = "(f.access = 'all' OR (f.access = 'groups' AND EXISTS (
     SELECT 1 FROM desktop_feature_groups fg JOIN group_members gm ON gm.group_id = fg.group_id WHERE fg.key = f.key AND gm.user_id = $1)))";
 
 pub async fn policy(state: &AppState, user: Uuid) -> anyhow::Result<Policy> {
@@ -222,6 +224,7 @@ pub async fn policy(state: &AppState, user: Uuid) -> anyhow::Result<Policy> {
         code: granted.get("code").map(|c| serde_json::from_value(c.clone()).unwrap_or_default()),
         browser: granted.get("browser").map(|c| serde_json::from_value(c.clone()).unwrap_or_default()),
         connectors,
+        cloud: granted.contains_key("cloud"),
     })
 }
 
@@ -405,15 +408,20 @@ pub struct Wanted {
     pub browser: bool,
     pub connectors: Vec<Uuid>,
     pub workspace: Option<Workspace>,
+    /// the code tools act in the person's cloud environment on the server instead
+    pub cloud: bool,
 }
 
 /// The device's tools for one answer, after the person's policy.
 #[derive(Debug, Clone)]
 pub struct Session {
-    pub device_id: Uuid,
+    /// the desktop app the request came from (`None`: the web app, with a cloud environment)
+    pub device_id: Option<Uuid>,
     pub tools: Vec<SessionTool>,
     pub policy: Policy,
     pub workspace: Option<Workspace>,
+    /// where the code tools act when that is a cloud environment
+    pub cloud: Option<Arc<crate::cloud::Target>>,
 }
 
 impl Session {
@@ -428,7 +436,9 @@ impl Session {
     /// What the model is told about working on the person's computer.
     pub fn system_note(&self) -> String {
         let mut s = String::new();
-        if self.has("code") {
+        if let Some(c) = self.cloud.as_ref().filter(|_| self.has("code")) {
+            s.push_str(&c.system_note());
+        } else if self.has("code") {
             let ws = self.workspace.clone().unwrap_or_default();
             s.push_str(&format!(
                 " You are working on the user's project \"{}\" through Agora Desktop. The project folder is mounted at /workspace in a dev container (image {}); \
@@ -549,7 +559,7 @@ pub async fn session(state: &AppState, user: &User, device_id: Uuid, wanted: &Wa
     if tools.is_empty() {
         return None;
     }
-    Some(Session { device_id, tools, policy, workspace })
+    Some(Session { device_id: Some(device_id), tools, policy, workspace, cloud: None })
 }
 
 // ---- the bridge ----------------------------------------------------------------------------
@@ -643,7 +653,7 @@ pub async fn call(
     if let Err(e) = check(session, tool, input) {
         return Done::failed("blocked", format!("Not allowed: {e}."));
     }
-    let Some(dev) = state.devices.get(&session.device_id).map(|d| d.clone()) else {
+    let Some(dev) = session.device_id.and_then(|id| state.devices.get(&id).map(|d| d.clone())) else {
         return Done::failed(
             "error",
             "The user's Agora Desktop app isn't connected any more. Tell them; the tools on their computer are unavailable until it reconnects.",
@@ -743,12 +753,13 @@ pub async fn record(
     started: Instant,
 ) {
     let res = sqlx::query(
-        "INSERT INTO tool_events (id, user_id, device_id, chat_id, message_id, feature, connector_id, connector, tool, input, status, error, result_chars, duration_ms)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        "INSERT INTO tool_events (id, user_id, device_id, chat_id, message_id, feature, connector_id, connector, tool, input, status, error, result_chars, duration_ms, env_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )
     .bind(new_id())
     .bind(user)
-    .bind(session.device_id)
+    // (a code tool in a cloud environment didn't run on the device)
+    .bind(session.device_id.filter(|_| session.cloud.is_none() || tool.feature != "code"))
     .bind(chat)
     .bind(message)
     .bind(tool.feature)
@@ -760,6 +771,7 @@ pub async fn record(
     .bind(done.is_error.then(|| done.content.chars().take(2000).collect::<String>()))
     .bind(done.content.chars().count().min(i32::MAX as usize) as i32)
     .bind(started.elapsed().as_millis().min(i32::MAX as u128) as i32)
+    .bind(session.cloud.as_ref().filter(|_| tool.feature == "code").map(|c| c.env_id()))
     .execute(&state.db)
     .await;
     if let Err(e) = res {

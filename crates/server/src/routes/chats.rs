@@ -265,6 +265,8 @@ pub struct SendRequest {
     effort: Option<String>,
     /// from the desktop app: which tools on the person's computer this answer may use
     desktop: Option<crate::desktop::Wanted>,
+    /// work in the person's cloud environment on the server (code tools)
+    cloud: Option<bool>,
     /// images and PDFs sent with the message
     #[serde(default)]
     attachments: Vec<AttachmentIn>,
@@ -420,6 +422,8 @@ pub async fn send(
     chat_settings.insert("knowledge".into(), json!(knowledge));
     let mcp = req.mcp.unwrap_or(false);
     chat_settings.insert("mcp".into(), json!(mcp));
+    let cloud = req.cloud.unwrap_or(false) || req.desktop.as_ref().is_some_and(|d| d.cloud);
+    chat_settings.insert("cloud".into(), json!(cloud));
     sqlx::query("UPDATE chats SET leaf_id = $2, model_id = $3, settings = $4, updated_at = now() WHERE id = $1")
         .bind(id)
         .bind(assistant_msg)
@@ -443,7 +447,8 @@ pub async fn send(
     let title_after = req.parent_id.is_none() && chat.title == "New chat" && command.is_none();
     let desktop = desktop_session(&state, &user, device, req.desktop.as_ref()).await;
     let command = command.map(String::from);
-    stream_answer(&state, user, client, settings, &chat, model, user_msg, assistant_msg, web, knowledge, mcp, req.effort, title_after, desktop, command).await
+    stream_answer(&state, user, client, settings, &chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, req.effort, title_after, desktop, command)
+        .await
 }
 
 #[derive(Deserialize)]
@@ -455,6 +460,7 @@ pub struct RegenerateRequest {
     web_search: Option<bool>,
     knowledge: Option<bool>,
     mcp: Option<bool>,
+    cloud: Option<bool>,
     effort: Option<String>,
     desktop: Option<crate::desktop::Wanted>,
 }
@@ -509,8 +515,13 @@ pub async fn regenerate(
     let web = req.web_search.unwrap_or_else(|| chat.settings["webSearch"].as_bool().unwrap_or(false));
     let knowledge = req.knowledge.unwrap_or_else(|| chat.settings["knowledge"].as_bool().unwrap_or(false));
     let mcp = req.mcp.unwrap_or_else(|| chat.settings["mcp"].as_bool().unwrap_or(false));
+    let cloud = match (&req.desktop, req.cloud) {
+        (Some(d), c) => d.cloud || c.unwrap_or(false),
+        (None, Some(c)) => c,
+        (None, None) => chat.settings["cloud"].as_bool().unwrap_or(false),
+    };
     let desktop = desktop_session(&state, &user, device, req.desktop.as_ref()).await;
-    stream_answer(&state, user, client, settings, &chat, model, m.id, assistant_msg, web, knowledge, mcp, req.effort, false, desktop, None).await
+    stream_answer(&state, user, client, settings, &chat, model, m.id, assistant_msg, web, knowledge, mcp, cloud, req.effort, false, desktop, None).await
 }
 
 async fn stream_answer(
@@ -525,6 +536,7 @@ async fn stream_answer(
     web: bool,
     knowledge: bool,
     mcp: bool,
+    cloud: bool,
     effort: Option<String>,
     title_after: bool,
     desktop: Option<crate::desktop::Session>,
@@ -538,6 +550,12 @@ async fn stream_answer(
         "assistantMessage": load_message(state, assistant_msg).await?,
     });
     let project = crate::routes::projects::context(state, &user, chat.project_id).await;
+    // the code tools in the cloud environment (none for a summary of the conversation)
+    let desktop = if cloud && command.is_none() && model.cap("tools") {
+        crate::cloud::session(state, &user, project.as_ref(), desktop.clone()).await.or(desktop)
+    } else {
+        desktop
+    };
     let job = Job {
         state: state.clone(),
         user,

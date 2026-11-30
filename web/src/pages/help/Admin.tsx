@@ -376,6 +376,66 @@ export function DesktopAdmin() {
   )
 }
 
+/** Cloud environments, for administrators. */
+export function CloudAdmin() {
+  return (
+    <>
+      <p className="muted">
+        Cloud environments are virtual machines that Agora runs on this server with QEMU: one per person, and one per project whose owner wants it shared. Models work on code in
+        them with the same tools as in Agora Desktop's dev containers. Nobody has one until you grant it, under <Link to="/admin/cloud">Cloud</Link>.
+      </p>
+      <Section title="What the server needs">
+        <ul>
+          <li>QEMU: <code>qemu-system-x86_64</code> (or <code>qemu-system-aarch64</code>) and <code>qemu-img</code> (on Debian and Ubuntu: <code>apt install qemu-system-x86 qemu-utils</code>).</li>
+          <li>Access to <code>/dev/kvm</code> for the user Agora runs as (the <code>kvm</code> group; in a container: <code>--device /dev/kvm</code>). Without it, <code>AGORA_CLOUD_ACCEL=kvm:tcg</code> emulates the processor: it works, but slowly.</li>
+          <li>Memory and disk for the environments that run at once. A disk only takes the space of what was written to it, but can grow to its full size.</li>
+          <li>A system image: a cloud image of Ubuntu or Debian (qcow2 or raw), by default Ubuntu 24.04 from cloud-images.ubuntu.com, downloaded once to <code>AGORA_CLOUD_DIR/images</code>. Give a SHA-256 to have the download checked, or a path on the server for an image of your own.</li>
+          <li>Agora puts itself into each machine as its runner (through a seed disk read by cloud-init): there is no SSH and no network connection between the server and the machines, only a serial port.</li>
+        </ul>
+      </Section>
+      <Section title="What you set">
+        <Options
+          head={['Setting', 'What it decides']}
+          rows={[
+            ['Who', 'Nobody, everyone, or chosen groups. Withdrawn access stops the tools at once, even in an answer that is being written.'],
+            ['Size', 'Processors, memory and disk of new environments (existing ones keep theirs), and how many may run at once.'],
+            ['Network', 'Whether environments reach the network (user-mode networking: out to the internet and your network, nothing reaches in).'],
+            ['Confirmations', 'Whether people allow each command and file change in the chat.'],
+            ['Stopping', 'After how many minutes without use an environment stops, and whether people may keep theirs running.'],
+            ['Cleaning up', 'After how many days without use the owner is asked whether it is still needed, and how many days later it is deleted without an answer.'],
+            ['Projects', 'Whether projects may have an environment of their own, shared by everyone the project is shared with.'],
+          ]}
+        />
+      </Section>
+      <Section title="Server settings">
+        <Options
+          head={['Variable', 'Meaning (default)']}
+          rows={[
+            [<code>AGORA_CLOUD_DIR</code>, 'Where images and disks are kept (./data/cloud). Keep the path short: sockets live in it'],
+            [<code>AGORA_CLOUD_ACCEL</code>, 'kvm, tcg (emulation) or kvm:tcg (KVM where it can be used) (kvm)'],
+            [<><code>AGORA_QEMU</code>, <code>AGORA_QEMU_IMG</code></>, 'The QEMU programs (qemu-system-<architecture>, qemu-img)'],
+            [<code>AGORA_CLOUD_FIRMWARE</code>, 'UEFI firmware, needed on ARM servers (e.g. /usr/share/AAVMF/AAVMF_CODE.fd)'],
+          ]}
+        />
+      </Section>
+      <Section title="What is recorded">
+        <ul>
+          <li>Every call goes into <Link to="/admin/desktop">Tool activity</Link> (as on a cloud environment) and into the audit log (<code>cloud.tool</code>), like the desktop app's.</li>
+          <li>Creating, starting, stopping, keeping, the question whether it is needed, and deleting are audit events (<code>cloud.*</code>), also when Agora does them by itself.</li>
+          <li>Under <Link to="/admin/cloud">Cloud</Link> you see every environment with its owner, state and disk, and can stop or delete any of them.</li>
+        </ul>
+      </Section>
+      <Section title="Known weaknesses">
+        <ul>
+          <li>Machines run on the server that started them: with several replicas of Agora, run them on one, or give each its own cloud folder.</li>
+          <li>A person can do anything in their own machine (it has <code>sudo</code>), including what the network allows: decide on network access with that in mind.</li>
+          <li>Everyone in a project's environment works with the same files and the same SSH key.</li>
+        </ul>
+      </Section>
+    </>
+  )
+}
+
 /** Running the server. */
 export function Server() {
   return (

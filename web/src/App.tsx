@@ -9,6 +9,7 @@ import { AdminPage } from './pages/Admin'
 import { DesktopLink } from './pages/DesktopLink'
 import { HelpPage } from './pages/Help'
 import { ProjectPage, ProjectsPage } from './pages/Projects'
+import { CloudPage } from './pages/Cloud'
 
 export function useMe() {
   return useQuery({ queryKey: ['me'], queryFn: () => api.get<Me>('/me'), staleTime: 60_000 })
@@ -32,6 +33,7 @@ export function App() {
         <Route path="/c/:id" element={<ChatPage me={me.data!} />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:id" element={<ProjectPage me={me.data!} />} />
+        <Route path="/cloud" element={<CloudPage />} />
         <Route path="/desktop/link" element={<DesktopLink />} />
         <Route path="/settings/*" element={<SettingsPage me={me.data!} />} />
         <Route path="/help/*" element={<HelpPage me={me.data!} />} />

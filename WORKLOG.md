@@ -204,6 +204,50 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Open: the desktop app has no speech; the OpenAI-compatible API has no `/v1/audio/*`; with the
   browser's recognition nothing is metered or recorded; docs/agora-help.pdf not regenerated
 
+### Cloud environments: a VM per person on the server (2026-11-30)
+- `cloud/`: QEMU run by Agora itself (no libvirt, no new dependencies). `vm.rs`: a qcow2 overlay
+  on a cloud image (downloaded once, SHA-256 optional), seed ISO written by `iso.rs` (cloud-init:
+  user `agora`, the runner as a systemd service), daemonized with pid file, QMP for power-off,
+  reattached at start-up. `runner.rs`: `agora runner` (the server's own binary, copied from the
+  seed at every boot) speaks JSON lines over virtio-serial; no network between server and VM.
+  The service chowns the port itself at start (a udev rule alone didn't take effect)
+- `tools.rs`/`collect.rs`: the desktop app's code tools ported (same scripts, limits, background
+  jobs as files under /tmp in the VM). A folder per project under `/home/agora/projects`, fixed
+  at first use (`cloud_folders`), `chats` for chats without one; the project's `gitUrl` is cloned
+  into an empty folder; AGENTS.md/CLAUDE.md and `.agora/memory.md` go into the system note
+- `cloud/mod.rs`: feature `cloud` in `desktop_features` (image, cpus, memory, disk, network,
+  approval, command limit, idle stop, notice/delete days, keep running allowed, shared projects,
+  max running). `cloud::session` gives an answer the code tools in the person's environment, or
+  the project's when `projects.shared_env`; the desktop app's code tools give way. The VM is
+  started and the folder prepared in `chat::start` before the model runs (a `cloud` part shows
+  the progress), so Claude Code models get it too. Approvals reuse the MCP ones (Allow/Decline in
+  the chat). Housekeeping every minute: idle stop unless `keep_running`, kept ones restarted,
+  `notice_at` after the days without use (shown in the app; no email: Agora sends none), deleted
+  after the grace period. Audit `cloud.created|started|stopped|kept|notice|deleted|updated|tool`;
+  `tool_events.env_id`
+- Routes: `GET /api/cloud`, `POST /api/cloud/envs`, `PATCH|DELETE /api/cloud/envs/{id}`,
+  `…/start`, `…/stop`, `…/console`, `GET /api/admin/cloud`; `cloud` on send/regenerate (kept in
+  `chats.settings`) and in the desktop app's `Wanted`; `policy.cloud` for the app
+- Web: Server toggle in the message box, Cloud environment page (state, keep running, folders,
+  background jobs, SSH key, console, delete, the "still needed?" notice), project section
+  (repository, own environment), Administration → Cloud (settings, all environments), help for
+  both. Agora Desktop: Server chip (turns Code off), `cloud` in `Wanted` and `Policy`
+- Migration 0008 (cloud feature key, `cloud_envs`, `cloud_folders`, `projects.git_url`,
+  `projects.shared_env`, `tool_events.env_id`)
+- Verified end to end with a scripted mock model, a throwaway Postgres and a real Ubuntu 26.04
+  cloud image under QEMU (`kvm:tcg`, ~60 s to the first answer): environment made at first use,
+  folder `chats`, command, file write, a background web server fetched by a later command, the
+  job and SSH key on the page, `tool_events.env_id`, `cloud.*` audit events; a shared project
+  (its own VM, repository cloned, approvals: allowed calls ran, a declined write didn't); stop,
+  delete (also while it was starting), keep running, reconnect to a running VM after Agora
+  restarted. Unit tests: folder names, settings, repository URLs
+- Not verified: the web pages in a browser (built and type-checked only), Agora Desktop's chip
+  against a server, a real model, KVM itself (this host's user has no /dev/kvm), ARM, idle stop
+  and the notice/delete timers (their queries ran, the times didn't pass)
+- Open: VMs live on the replica that started them; a dev server in a VM can't be reached from the
+  browser yet; environments made before a change to the seed's systemd unit keep the old unit
+  (cloud-init writes it once); `cloud.tool` input follows `auditContent` like `desktop.tool`
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

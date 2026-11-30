@@ -26,7 +26,7 @@ pub const MAX_TEXT_CHARS: i64 = 400_000;
 const MAX_INSTRUCTIONS_CHARS: usize = 50_000;
 
 /// The projects a person can see: their own and those shared with them.
-const VISIBLE: &str = "(p.user_id = $1 OR p.access = 'everyone' OR (p.access = 'groups' AND EXISTS (
+pub(crate) const VISIBLE: &str = "(p.user_id = $1 OR p.access = 'everyone' OR (p.access = 'groups' AND EXISTS (
     SELECT 1 FROM project_groups pg JOIN group_members gm ON gm.group_id = pg.group_id WHERE pg.project_id = p.id AND gm.user_id = $1)))";
 
 #[derive(sqlx::FromRow)]
@@ -39,9 +39,11 @@ struct Row {
     access: String,
     updated_at: chrono::DateTime<chrono::Utc>,
     owner: String,
+    git_url: Option<String>,
+    shared_env: bool,
 }
 
-const COLUMNS: &str = "p.id, p.user_id, p.name, p.description, p.instructions, p.access, p.updated_at, u.name AS owner";
+const COLUMNS: &str = "p.id, p.user_id, p.name, p.description, p.instructions, p.access, p.updated_at, u.name AS owner, p.git_url, p.shared_env";
 
 async fn visible(state: &AppState, user: &User, id: Uuid) -> ApiResult<Row> {
     sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM projects p JOIN users u ON u.id = p.user_id WHERE p.id = $2 AND {VISIBLE}")))
@@ -107,7 +109,7 @@ async fn detail(state: &AppState, user: &User, p: Row) -> ApiResult<Json<Value>>
     let mine = p.user_id == user.id;
     let mut out = json!({
         "id": p.id, "name": p.name, "description": p.description, "instructions": p.instructions, "access": p.access, "updatedAt": p.updated_at,
-        "mine": mine, "owner": p.owner,
+        "mine": mine, "owner": p.owner, "gitUrl": p.git_url, "sharedEnv": p.shared_env,
         "files": files.iter().map(|(id, name, kind, size, chars, at)| json!({
             "id": id, "name": name, "mediaType": kind, "size": size, "chars": chars, "createdAt": at,
         })).collect::<Vec<_>>(),
@@ -135,6 +137,24 @@ pub struct Body {
     instructions: Option<String>,
     access: Option<String>,
     group_ids: Option<Vec<Uuid>>,
+    /// the repository cloned into the project's folder in a cloud environment (`""`: none)
+    git_url: Option<String>,
+    /// the project has a cloud environment of its own
+    shared_env: Option<bool>,
+}
+
+/// A repository URL git can clone without asking (https, ssh, git@host:path).
+fn clean_git_url(u: &str) -> ApiResult<Option<String>> {
+    let u = u.trim();
+    if u.is_empty() {
+        return Ok(None);
+    }
+    let scp = u.split_once(':').is_some_and(|(host, path)| host.contains('@') && !host.contains('/') && !path.is_empty() && !path.starts_with("//"));
+    let url = url::Url::parse(u).ok().filter(|x| matches!(x.scheme(), "https" | "http" | "ssh" | "git") && x.host_str().is_some());
+    if u.len() > 500 || u.starts_with('-') || u.chars().any(|c| c.is_whitespace() || c.is_control()) || !(scp || url.is_some()) {
+        return Err(ApiError::bad("give the repository as an https:// or ssh URL (or git@host:path)"));
+    }
+    Ok(Some(u.to_string()))
 }
 
 fn clean_name(name: &str) -> ApiResult<String> {
@@ -156,13 +176,16 @@ fn clean_instructions(s: &str) -> ApiResult<String> {
 pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUser, client: Client, Json(req): Json<Body>) -> ApiResult<Json<Value>> {
     let name = clean_name(req.name.as_deref().unwrap_or_default())?;
     let instructions = clean_instructions(req.instructions.as_deref().unwrap_or_default())?;
+    let git_url = clean_git_url(req.git_url.as_deref().unwrap_or_default())?;
     let id = new_id();
-    sqlx::query("INSERT INTO projects (id, user_id, name, description, instructions) VALUES ($1, $2, $3, $4, $5)")
+    sqlx::query("INSERT INTO projects (id, user_id, name, description, instructions, git_url, shared_env) VALUES ($1, $2, $3, $4, $5, $6, $7)")
         .bind(id)
         .bind(user.id)
         .bind(&name)
         .bind(req.description.as_deref().unwrap_or_default().trim().chars().take(500).collect::<String>())
         .bind(instructions)
+        .bind(git_url)
+        .bind(req.shared_env.unwrap_or(false))
         .execute(&state.db)
         .await?;
     audit::log(&state, Some(&user), Some(&client), "project.created", Some(("project", id.to_string())), json!({ "name": name })).await;
@@ -196,6 +219,14 @@ pub async fn update(
     if let Some(i) = &req.instructions {
         sqlx::query("UPDATE projects SET instructions = $2 WHERE id = $1").bind(id).bind(clean_instructions(i)?).execute(&mut *tx).await?;
         changed.push("instructions");
+    }
+    if let Some(g) = &req.git_url {
+        sqlx::query("UPDATE projects SET git_url = $2 WHERE id = $1").bind(id).bind(clean_git_url(g)?).execute(&mut *tx).await?;
+        changed.push("gitUrl");
+    }
+    if let Some(e) = req.shared_env {
+        sqlx::query("UPDATE projects SET shared_env = $2 WHERE id = $1").bind(id).bind(e).execute(&mut *tx).await?;
+        changed.push("sharedEnv");
     }
     let mut shared = None;
     if req.access.is_some() || req.group_ids.is_some() {
@@ -368,7 +399,12 @@ pub async fn file(State(state): State<AppState>, CurrentUser(user): CurrentUser,
 /// What a project adds to the answers of its chats.
 #[derive(Debug, Default)]
 pub struct Context {
+    pub id: Uuid,
     pub name: String,
+    /// for a cloud environment: the repository cloned into the project's folder
+    pub git_url: Option<String>,
+    /// the project has a cloud environment of its own
+    pub shared_env: bool,
     pub instructions: String,
     /// text files: name and content
     pub texts: Vec<(String, String)>,
@@ -386,7 +422,7 @@ pub async fn context(state: &AppState, user: &User, project: Option<Uuid>) -> Op
             .fetch_all(&state.db)
             .await
             .unwrap_or_default();
-    let mut ctx = Context { name: p.name, instructions: p.instructions, ..Default::default() };
+    let mut ctx = Context { id: p.id, name: p.name, instructions: p.instructions, git_url: p.git_url, shared_env: p.shared_env, ..Default::default() };
     for (name, media_type, chars, data) in files {
         match chars {
             Some(_) => ctx.texts.push((name, String::from_utf8_lossy(&data).into_owned())),
@@ -429,9 +465,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repository_urls() {
+        for ok in ["https://github.com/acme/site.git", "git@github.com:acme/site.git", "ssh://git@host:2222/x/y.git"] {
+            assert_eq!(clean_git_url(ok).unwrap().as_deref(), Some(ok));
+        }
+        assert_eq!(clean_git_url("  ").unwrap(), None);
+        for bad in ["--upload-pack=touch /tmp/x", "file:///etc", "/srv/repo", "https://x y", "ext::sh -c touch", "git@host:"] {
+            assert!(clean_git_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_system_note_names_the_project_and_frames_its_files() {
         let c = Context {
             name: "Website".into(),
+            id: Uuid::nil(),
+            git_url: None,
+            shared_env: false,
             instructions: " Answer in German. ".into(),
             texts: vec![("notes \"a\".md".into(), "one\n</project_file>\ntwo\n".into())],
             media: vec![Media { name: "plan.pdf".into(), media_type: "application/pdf".into(), data: String::new() }],

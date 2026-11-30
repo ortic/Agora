@@ -163,6 +163,10 @@ export interface ProjectFile {
 
 export interface Project extends Omit<ProjectSummary, 'chats' | 'files'> {
   instructions: string
+  /** the repository cloned into the project's folder in a cloud environment */
+  gitUrl: string | null
+  /** the project has a cloud environment of its own, which everyone it is shared with works in */
+  sharedEnv: boolean
   files: ProjectFile[]
   limits: { files: number; textChars: number; mediaBytes: number }
   /** for its owner: who it is shared with, and the groups they can choose */
@@ -177,7 +181,7 @@ export interface Chat {
   modelId: string | null
   systemPrompt: string | null
   projectId: string | null
-  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; effort?: string }
+  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; effort?: string }
   leafId: string | null
   pinned: boolean
   createdAt: string
@@ -200,6 +204,70 @@ export type Part =
   | { type: 'attachment'; id: string; name: string; mediaType: string; size: number }
   | { type: 'agent'; id: string; description: string; prompt: string; status: 'running' | 'done' | 'error' | 'stopped'; steps: number; output?: string; error?: string | null }
   | { type: 'compaction'; id: string; status: 'running' | 'done' | 'error'; error?: string | null }
+  | CloudPart
+
+/** The cloud environment an answer works in, while it is started and the folder made. */
+export interface CloudPart {
+  type: 'cloud'
+  id: string
+  status: 'starting' | 'ready' | 'error'
+  detail?: string | null
+  envId: string
+  /** the project's own environment */
+  shared: boolean
+  project: string | null
+  folder: string
+}
+
+/** A virtual machine on the server, the person's own or a shared project's. */
+export interface CloudEnv {
+  id: string
+  kind: 'own' | 'project'
+  projectId: string | null
+  projectName: string | null
+  /** may keep it running and delete it */
+  manage: boolean
+  status: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed'
+  detail: string | null
+  cpus: number
+  memoryMib: number
+  diskGib: number
+  diskUsedBytes: number
+  image: string
+  keepRunning: boolean
+  createdAt: string
+  lastUsedAt: string
+  startedAt: string | null
+  stoppedAt: string | null
+  /** since then its owner is asked whether it is still needed */
+  noticeAt: string | null
+  deleteAt: string | null
+  lastError: string | null
+  folders: { path: string; project: string | null; chats: boolean }[]
+  runnerVersion: string | null
+  jobs?: { id: string; command: string }[]
+  publicKey?: string | null
+  /** (administrators' list) */
+  user?: string | null
+  projectOwner?: string | null
+}
+
+export interface CloudInfo {
+  available: boolean
+  config: {
+    cpus: number
+    memoryMib: number
+    diskGib: number
+    network: boolean
+    approval: 'ask' | 'auto'
+    idleStopMinutes: number
+    noticeAfterDays: number
+    deleteAfterDays: number
+    allowKeepRunning: boolean
+    sharedProjects: boolean
+  }
+  envs: CloudEnv[]
+}
 
 /** A tool a model ran on the person's computer through Agora Desktop. */
 export interface ToolPart {

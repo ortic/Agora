@@ -167,6 +167,10 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
     tokio::spawn(async move {
         let state = job.state.clone();
         let id = job.assistant_msg;
+        // the cloud environment is started and the folder made before the model hears of it
+        if let Some(c) = job.desktop.as_ref().and_then(|d| d.cloud.clone()).filter(|_| job.model.cap("tools") && job.command.is_none()) {
+            c.prepare(&state, |ev| h.publish(ev), &cancel).await;
+        }
         run(job, h.clone(), cancel).await;
         h.publish(json!({ "type": "end" }));
         state.live.remove(&id);
@@ -1046,17 +1050,31 @@ async fn run_desktop_tool(
             "type": "tool", "id": uid, "agent": agent, "feature": tool.feature, "connector": tool.connector.as_ref().map(|c| c.1.as_str()),
             "tool": tool.remote_name, "input": input, "status": status, "output": crate::desktop::shown(output), "error": error } })
     };
-    hub.publish(part("running", "", None));
     let mut so_far = String::new();
-    let done = crate::desktop::call(&job.state, session, tool, &uid, job.chat_id, job.assistant_msg, input, cancel, |text| {
+    let mut progress = |text: &str| {
         so_far.push_str(text);
         // only the end is shown
         if so_far.len() > 32_000 {
             so_far = crate::desktop::shown(&so_far);
         }
         hub.publish(part("running", &so_far, None));
-    })
-    .await;
+    };
+    let cloud = session.cloud.as_ref().filter(|_| tool.feature == "code");
+    let done = match cloud {
+        Some(c) => {
+            // (it asks in the chat itself first, when it should)
+            if tool.approval != "ask" {
+                hub.publish(part("running", "", None));
+            }
+            let timeout = session.policy.general.tool_timeout_secs.max(c.config.command_timeout_secs + 60);
+            crate::cloud::call(&job.state, job.user.id, c, tool, &uid, input, timeout, cancel, |status| hub.publish(part(status, "", None)), &mut progress)
+                .await
+        }
+        None => {
+            hub.publish(part("running", "", None));
+            crate::desktop::call(&job.state, session, tool, &uid, job.chat_id, job.assistant_msg, input, cancel, progress).await
+        }
+    };
     let mut done = done;
     let files = std::mem::take(&mut done.media);
     let mut ended = match done.status {
@@ -1078,10 +1096,10 @@ async fn run_desktop_tool(
         &job.state,
         Some(&job.user),
         Some(&job.client),
-        "desktop.tool",
+        if cloud.is_some() { "cloud.tool" } else { "desktop.tool" },
         Some(("chat", job.chat_id.to_string())),
         json!({
-            "deviceId": session.device_id, "feature": tool.feature, "connector": tool.connector.as_ref().map(|c| c.1.as_str()), "tool": tool.remote_name,
+            "deviceId": session.device_id.filter(|_| cloud.is_none()), "envId": cloud.map(|c| c.env_id()), "feature": tool.feature, "connector": tool.connector.as_ref().map(|c| c.1.as_str()), "tool": tool.remote_name,
             "input": full.then_some(input), "status": done.status, "resultChars": done.content.chars().count(), "messageId": job.assistant_msg,
             "durationMs": started.elapsed().as_millis() as u64,
         }),

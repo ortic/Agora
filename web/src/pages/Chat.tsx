@@ -20,6 +20,7 @@ import {
   Plug,
   RefreshCw,
   Search,
+  Server,
   Shrink,
   FolderKanban,
   SlidersHorizontal,
@@ -28,7 +29,7 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react'
-import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type ToolPart, type AttachmentIn } from '../api'
+import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type ToolPart, type AttachmentIn, type CloudInfo } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { dictationProblem, getSpeechPrefs, read, stopReading, useDictation, useReading, type SpeechMode } from '../speech'
 
@@ -62,6 +63,7 @@ interface Pending {
   webSearch: boolean
   knowledge: boolean
   mcp: boolean
+  cloud: boolean
   effort: string | null
 }
 
@@ -86,6 +88,8 @@ export function ChatPage({ me }: { me: Me }) {
   const mcpServers = useQuery({ queryKey: ['mcp-servers'], queryFn: () => api.get<McpServerInfo[]>('/mcp-servers'), staleTime: 60_000 })
   const servers = mcpServers.data ?? []
   const [mcpOn, setMcpOn] = useState<boolean | null>(null)
+  const cloudInfo = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
+  const [cloudOn, setCloudOn] = useState(false)
   const [effort, setEffort] = useState<string | null>(null)
   const [systemPrompt, setSystemPrompt] = useState<string>('')
   const [streamingId, setStreamingId] = useState<string | null>(null)
@@ -112,6 +116,7 @@ export function ChatPage({ me }: { me: Me }) {
     setWebSearch(!!c.settings.webSearch)
     setKnowledge(c.settings.knowledge ?? null)
     setMcpOn(c.settings.mcp ?? null)
+    setCloudOn(!!c.settings.cloud)
     setEffort(c.settings.effort ?? null)
     setSystemPrompt(c.systemPrompt ?? '')
     setChatProject(c.projectId)
@@ -124,6 +129,9 @@ export function ChatPage({ me }: { me: Me }) {
   // on by default once something is connected
   const useKnowledge = sources.length > 0 && !!model?.tools && (knowledge ?? true)
   const useMcp = servers.length > 0 && !!model?.tools && (mcpOn ?? true)
+  // off unless the person turns it on: commands then run on the server
+  const cloudAvailable = !!cloudInfo.data?.available
+  const useCloud = cloudAvailable && !!model?.tools && cloudOn
 
   const applyEvent = useCallback((ev: StreamEvent, targetId: { current: string | null }) => {
     if (ev.type === 'start') {
@@ -198,13 +206,13 @@ export function ChatPage({ me }: { me: Me }) {
   async function send(content: string, parentId: string | null, files: AttachmentIn[] = []) {
     if (!model) return setError('No model is available to you yet. Ask an administrator to connect one.')
     const attachments = files.map(({ name, mediaType, data }) => ({ name, mediaType, data }))
-    const body = { content, parentId, attachments, modelId: model.id, webSearch: webSearch && model.webSearch, knowledge: useKnowledge, mcp: useMcp, effort: effortShown ? effort : null }
+    const body = { content, parentId, attachments, modelId: model.id, webSearch: webSearch && model.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: effortShown ? effort : null }
     if (!id) {
       try {
-        const chat = await api.post<Chat>('/chats', { modelId: model.id, systemPrompt: systemPrompt || null, projectId, settings: { webSearch, knowledge: useKnowledge, mcp: useMcp, effort } })
+        const chat = await api.post<Chat>('/chats', { modelId: model.id, systemPrompt: systemPrompt || null, projectId, settings: { webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort } })
         qc.invalidateQueries({ queryKey: ['chats'] })
         pendingFiles = files
-        navigate(`/c/${chat.id}`, { state: { pending: { content, modelId: model.id, webSearch: body.webSearch, knowledge: useKnowledge, mcp: useMcp, effort: body.effort } satisfies Pending } })
+        navigate(`/c/${chat.id}`, { state: { pending: { content, modelId: model.id, webSearch: body.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: body.effort } satisfies Pending } })
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       }
@@ -225,7 +233,7 @@ export function ChatPage({ me }: { me: Me }) {
 
   async function regenerate(assistant: Message) {
     if (!id || !assistant.parentId) return
-    await run(`/chats/${id}/regenerate`, { messageId: assistant.parentId, modelId: model?.id, webSearch: webSearch && model?.webSearch, knowledge: useKnowledge, mcp: useMcp, effort: effortShown ? effort : null })
+    await run(`/chats/${id}/regenerate`, { messageId: assistant.parentId, modelId: model?.id, webSearch: webSearch && model?.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: effortShown ? effort : null })
   }
 
   function stop() {
@@ -324,6 +332,9 @@ export function ChatPage({ me }: { me: Me }) {
               servers={servers.map((s) => s.name)}
               mcp={useMcp}
               setMcp={(b) => setMcpOn(b)}
+              cloudAvailable={cloudAvailable}
+              cloud={useCloud}
+              setCloud={setCloudOn}
               effort={effort}
               setEffort={setEffort}
               effortShown={!!effortShown}
@@ -394,6 +405,9 @@ export function ChatPage({ me }: { me: Me }) {
               servers={servers.map((s) => s.name)}
               mcp={useMcp}
               setMcp={(b) => setMcpOn(b)}
+              cloudAvailable={cloudAvailable}
+              cloud={useCloud}
+              setCloud={setCloudOn}
               effort={effort}
               setEffort={setEffort}
               effortShown={!!effortShown}
@@ -498,6 +512,9 @@ function Composer(props: {
   servers: string[]
   mcp: boolean
   setMcp: (b: boolean) => void
+  cloudAvailable: boolean
+  cloud: boolean
+  setCloud: (b: boolean) => void
   effort: string | null
   setEffort: (e: string | null) => void
   effortShown: boolean
@@ -660,6 +677,21 @@ function Composer(props: {
               onClick={() => props.setMcp(!props.mcp)}
             >
               <Wrench size={14} /> {props.servers.length === 1 ? props.servers[0] : 'Tools'}
+            </button>
+          )}
+          {props.cloudAvailable && (
+            <button
+              className={`toggle${props.cloud ? ' on' : ''}`}
+              disabled={!props.model?.tools}
+              title={
+                props.model?.tools
+                  ? 'Let the model work on code in your cloud environment: a virtual machine on the server that keeps running when your computer is off'
+                  : "This model can't use tools"
+              }
+              aria-pressed={props.cloud}
+              onClick={() => props.setCloud(!props.cloud)}
+            >
+              <Server size={14} /> Server
             </button>
           )}
           {props.effortShown && (
@@ -940,6 +972,27 @@ export function ToolPartView({ p }: { p: ToolPart }) {
 
 function PartView({ p, live }: { p: Part; live: boolean }) {
   if (p.type === 'tool') return <ToolPartView p={p} />
+  if (p.type === 'cloud') {
+    const where = p.shared ? `the project's environment` : 'your cloud environment'
+    return (
+      <div className={p.status === 'error' ? 'error-text' : 'faint'} style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}>
+        {p.status === 'starting' ? <span className="spinner" /> : <Server size={14} />}
+        {p.status === 'starting' ? (
+          <span>
+            {p.detail ?? 'Starting'} ({where})…
+          </span>
+        ) : p.status === 'ready' ? (
+          <span>
+            Working in <Link to="/cloud">{where}</Link>, in <code>{p.folder}</code>
+          </span>
+        ) : (
+          <span>
+            {where[0].toUpperCase() + where.slice(1)} couldn't be started: {p.detail}. <Link to="/cloud">See its page</Link>
+          </span>
+        )}
+      </div>
+    )
+  }
   if (p.type === 'attachment') return null
   if (p.type === 'agent') {
     return (

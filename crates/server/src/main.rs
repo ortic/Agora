@@ -23,6 +23,12 @@ enum Command {
     VerifyAudit,
     /// Probe the running server's `/api/health` (for container HEALTHCHECKs).
     Healthcheck,
+    /// Inside a cloud environment's VM: run what the server sends over the virtio-serial port.
+    #[command(hide = true)]
+    Runner {
+        #[arg(long, default_value = "/dev/virtio-ports/org.agora.runner")]
+        port: String,
+    },
 }
 
 /// Plain-TCP GET of `/api/health` on the configured bind address (no curl needed in the image).
@@ -48,6 +54,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::Healthcheck) = cli.command {
         return healthcheck(cli.config.bind);
     }
+    if let Some(Command::Runner { port }) = &cli.command {
+        return tokio::task::block_in_place(|| agora::cloud::runner::main(port));
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,tower_http=info,sqlx=warn"));
     if cli.config.log_format.eq_ignore_ascii_case("json") {
         tracing_subscriber::fmt().json().flatten_event(true).with_current_span(true).with_span_list(false).with_env_filter(filter).init();
@@ -55,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
     match cli.command.unwrap_or(Command::Serve) {
-        Command::Healthcheck => unreachable!(),
+        Command::Healthcheck | Command::Runner { .. } => unreachable!(),
         Command::Migrate => {
             AppState::new(cli.config).await?;
             println!("migrations applied");
@@ -71,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
             let state = AppState::new(cli.config).await?;
             agora::chat::recover(&state).await?;
             agora::maintenance::spawn(&state);
+            agora::cloud::spawn(&state);
             let app = agora::routes::router(state.clone());
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!("Agora listening on http://{bind}; web app: {}", agora::web_assets::source(&state.config.static_dir));

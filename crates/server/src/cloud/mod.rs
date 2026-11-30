@@ -1,0 +1,788 @@
+//! Cloud environments: a virtual machine on the server per person (or per shared project), in
+//! which models work on code like they do in a dev container on the person's computer. It keeps
+//! running when the person's computer is off, so a project can stay up.
+//!
+//! Who may have one is the `cloud` feature (granted like the desktop app's features). A chat
+//! that runs "on the server" gets the code tools of Agora Desktop, acting in the project's
+//! folder in the environment instead of on the person's computer. The environment is created
+//! at its first use and started when an answer needs it; it stops when it hasn't been used for
+//! a while unless its owner keeps it running, and when it hasn't been used for weeks its owner
+//! is asked whether it is still needed; unanswered, it is deleted.
+//!
+//! VMs run on the replica that started them (QEMU keeps running across restarts of Agora,
+//! which connects to them again at start-up).
+
+pub mod collect;
+pub mod iso;
+pub mod runner;
+pub mod seed;
+pub mod tools;
+pub mod vm;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::app::{AppState, new_id};
+use crate::auth::User;
+use crate::desktop::{Done, Session, SessionTool};
+use vm::{Phase, Vm};
+
+/// How long a VM may take from its start until the runner in it answers (a first boot under
+/// emulation takes minutes).
+const BOOT_TIMEOUT: Duration = Duration::from_secs(900);
+/// How long a VM's system has to shut down before QEMU is ended.
+const STOP_GRACE: Duration = Duration::from_secs(60);
+/// The folder of chats without a project.
+pub const CHATS_FOLDER: &str = "chats";
+
+// ---- settings ------------------------------------------------------------------------------
+
+/// Settings of the `cloud` feature.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudConfig {
+    /// The system new environments start from: a cloud image (qcow2 or raw; Ubuntu, Debian),
+    /// as a URL (downloaded once) or a path on the server.
+    pub image: String,
+    /// The image's SHA-256, checked after the download (optional).
+    pub image_sha256: String,
+    pub cpus: u32,
+    pub memory_mib: u32,
+    pub disk_gib: u32,
+    /// May environments reach the network (and the internet)?
+    pub network: bool,
+    /// `ask`: the person confirms commands and file changes in the chat; `auto`.
+    pub approval: String,
+    /// Seconds a command may run.
+    pub command_timeout_secs: u64,
+    /// Minutes without use after which an environment stops, unless it is kept running (0: never).
+    pub idle_stop_minutes: u32,
+    /// Days without use after which its owner is asked whether it is still needed (0: never).
+    pub notice_after_days: u32,
+    /// Days after that until an environment nobody kept is deleted (0: never).
+    pub delete_after_days: u32,
+    /// May people keep their environment running while it isn't used?
+    pub allow_keep_running: bool,
+    /// May projects have an environment of their own that everyone they are shared with works in?
+    pub shared_projects: bool,
+    /// How many environments may run on the server at once.
+    pub max_running: u32,
+}
+
+impl Default for CloudConfig {
+    fn default() -> Self {
+        let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "amd64" };
+        CloudConfig {
+            image: format!("https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-{arch}.img"),
+            image_sha256: String::new(),
+            cpus: 2,
+            memory_mib: 4096,
+            disk_gib: 30,
+            network: true,
+            approval: "ask".into(),
+            command_timeout_secs: 1800,
+            idle_stop_minutes: 120,
+            notice_after_days: 30,
+            delete_after_days: 14,
+            allow_keep_running: true,
+            shared_projects: true,
+            max_running: 20,
+        }
+    }
+}
+
+impl CloudConfig {
+    /// Checks and tidies what an administrator entered.
+    pub fn clean(mut self) -> Result<CloudConfig, String> {
+        self.image = self.image.trim().to_string();
+        self.image_sha256 = self.image_sha256.trim().to_ascii_lowercase();
+        if self.image.is_empty() {
+            return Err("give the system image (a URL or a path on the server)".into());
+        }
+        if !self.image_sha256.is_empty() && (self.image_sha256.len() != 64 || !self.image_sha256.chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err("the SHA-256 is 64 hexadecimal digits".into());
+        }
+        if !matches!(self.approval.as_str(), "ask" | "auto") {
+            return Err("approval is ask or auto".into());
+        }
+        if !(1..=64).contains(&self.cpus) || !(512..=262_144).contains(&self.memory_mib) || !(4..=4096).contains(&self.disk_gib) {
+            return Err("an environment has 1–64 processors, 512 MiB–256 GiB of memory and a disk of 4–4096 GiB".into());
+        }
+        self.command_timeout_secs = self.command_timeout_secs.clamp(10, 86_400);
+        self.max_running = self.max_running.max(1);
+        Ok(self)
+    }
+}
+
+/// The feature's settings when `user` was granted it.
+pub async fn policy(state: &AppState, user: Uuid) -> Option<CloudConfig> {
+    let config: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT f.config FROM desktop_features f WHERE f.key = 'cloud' AND {}",
+        crate::desktop::FEATURE_ACCESS
+    )))
+    .bind(user)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    config.map(|c| serde_json::from_value(c).unwrap_or_default())
+}
+
+/// The feature's settings, whoever has it.
+pub async fn config(state: &AppState) -> CloudConfig {
+    let config: Option<Value> = sqlx::query_scalar("SELECT config FROM desktop_features WHERE key = 'cloud'").fetch_optional(&state.db).await.ok().flatten();
+    config.map(|c| serde_json::from_value(c).unwrap_or_default()).unwrap_or_default()
+}
+
+// ---- environments --------------------------------------------------------------------------
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Env {
+    pub id: Uuid,
+    pub user_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+    pub cpus: i32,
+    pub memory_mib: i32,
+    pub disk_gib: i32,
+    pub image: String,
+    pub keep_running: bool,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub last_used_at: chrono::DateTime<chrono::Utc>,
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub stopped_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub notice_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_error: Option<String>,
+}
+
+pub const ENV_COLUMNS: &str = "e.id, e.user_id, e.project_id, e.cpus, e.memory_mib, e.disk_gib, e.image, e.keep_running, e.created_at, e.last_used_at, e.started_at, e.stopped_at, e.notice_at, e.last_error";
+
+pub async fn load(state: &AppState, id: Uuid) -> Result<Option<Env>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {ENV_COLUMNS} FROM cloud_envs e WHERE e.id = $1"))).bind(id).fetch_optional(&state.db).await
+}
+
+/// The person's own environment, made with today's settings when they have none yet.
+pub async fn own_env(state: &AppState, user: Uuid, cfg: &CloudConfig) -> Result<Env, sqlx::Error> {
+    get_or_create(state, "user_id", user, cfg).await
+}
+
+/// A shared project's environment, made when it has none yet.
+pub async fn project_env(state: &AppState, project: Uuid, cfg: &CloudConfig) -> Result<Env, sqlx::Error> {
+    get_or_create(state, "project_id", project, cfg).await
+}
+
+async fn get_or_create(state: &AppState, column: &'static str, owner: Uuid, cfg: &CloudConfig) -> Result<Env, sqlx::Error> {
+    let find = format!("SELECT {ENV_COLUMNS} FROM cloud_envs e WHERE e.{column} = $1");
+    if let Some(e) = sqlx::query_as::<_, Env>(sqlx::AssertSqlSafe(find.clone())).bind(owner).fetch_optional(&state.db).await? {
+        return Ok(e);
+    }
+    let id = new_id();
+    let n = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO cloud_envs (id, {column}, cpus, memory_mib, disk_gib, image) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING"
+    )))
+    .bind(id)
+    .bind(owner)
+    .bind(cfg.cpus as i32)
+    .bind(cfg.memory_mib as i32)
+    .bind(cfg.disk_gib as i32)
+    .bind(&cfg.image)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if n == 1 {
+        let target = if column == "user_id" { "user" } else { "project" };
+        crate::audit::log(
+            state,
+            None,
+            None,
+            "cloud.created",
+            Some(("cloud_env", id.to_string())),
+            json!({ target: owner, "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cfg.disk_gib, "image": cfg.image }),
+        )
+        .await;
+    }
+    sqlx::query_as::<_, Env>(sqlx::AssertSqlSafe(find)).bind(owner).fetch_one(&state.db).await
+}
+
+/// The VM of an environment (this replica's handle on it).
+pub fn vm(state: &AppState, id: Uuid) -> Arc<Vm> {
+    state.cloud.entry(id).or_insert_with(|| Vm::new(id, state.config.cloud_dir.join("envs").join(id.to_string()))).clone()
+}
+
+/// What the environment is doing, as people see it.
+pub fn phase(state: &AppState, env: &Env) -> Phase {
+    let vm = vm(state, env.id);
+    match vm.phase() {
+        Phase::Stopped if vm.pid().is_some() => Phase::Starting("Connecting".into()),
+        // (an error is cleared when it starts)
+        Phase::Stopped => env.last_error.clone().map_or(Phase::Stopped, Phase::Failed),
+        p => p,
+    }
+}
+
+fn hostname(env: &Env) -> String {
+    format!("agora-{}", &env.id.simple().to_string()[24..])
+}
+
+/// Starts the environment when it doesn't run and waits until it can be used.
+pub async fn ensure_running(state: &AppState, env: &Env, cfg: &CloudConfig) -> Result<Arc<Vm>, String> {
+    let vm = vm(state, env.id);
+    if vm.is_ready() {
+        return Ok(vm);
+    }
+    let _one = vm.lifecycle.lock().await;
+    if vm.is_ready() {
+        return Ok(vm.clone());
+    }
+    let started = Instant::now();
+    let result = start_locked(state, &vm, env, cfg).await;
+    match &result {
+        Ok(()) => {
+            let _ = sqlx::query("UPDATE cloud_envs SET started_at = now(), stopped_at = NULL, last_error = NULL WHERE id = $1")
+                .bind(env.id)
+                .execute(&state.db)
+                .await;
+            tracing::info!(env = %env.id, secs = started.elapsed().as_secs(), "cloud environment running");
+        }
+        Err(e) => {
+            vm.set_phase(Phase::Failed(e.clone()));
+            let _ = sqlx::query("UPDATE cloud_envs SET last_error = $2, stopped_at = now() WHERE id = $1").bind(env.id).bind(e).execute(&state.db).await;
+            tracing::warn!(env = %env.id, "cloud environment didn't start: {e}");
+        }
+    }
+    result.map(|_| vm.clone())
+}
+
+async fn start_locked(state: &AppState, vm: &Arc<Vm>, env: &Env, cfg: &CloudConfig) -> Result<(), String> {
+    if vm.pid().is_none() {
+        let running = state.cloud.iter().filter(|e| *e.key() != env.id && e.value().pid().is_some()).count();
+        if running >= cfg.max_running as usize {
+            return Err(format!("the server runs as many environments as it may ({running}); try again later or ask an administrator"));
+        }
+    }
+    let image = if vm.disk_exists() || vm.pid().is_some() {
+        PathBuf::from(&env.image)
+    } else {
+        vm.set_phase(Phase::Starting("Getting the system image".into()));
+        // the image is fetched with today's checksum when it is the configured one
+        let sha = (env.image == cfg.image).then_some(cfg.image_sha256.as_str());
+        let v = vm.clone();
+        vm::image(&state.config, &env.image, sha, move |pct| v.set_phase(Phase::Starting(format!("Downloading the system image ({pct} %)")))).await?
+    };
+    let spec = vm::Spec {
+        cpus: env.cpus.max(1) as u32,
+        memory_mib: env.memory_mib.max(512) as u32,
+        disk_gib: env.disk_gib.max(4) as u32,
+        image,
+        network: cfg.network,
+        hostname: hostname(env),
+    };
+    vm.start(&state.config, &spec, BOOT_TIMEOUT).await
+}
+
+/// Shuts an environment down (its disk stays).
+/// (Not one at a time with starts: a start that waits for the VM gives up when it ends.)
+pub async fn stop(state: &AppState, id: Uuid) -> Result<(), String> {
+    let vm = vm(state, id);
+    let r = vm.stop(STOP_GRACE).await;
+    let _ = sqlx::query("UPDATE cloud_envs SET stopped_at = now() WHERE id = $1").bind(id).execute(&state.db).await;
+    r
+}
+
+/// Stops an environment and removes it with its disk.
+pub async fn delete(state: &AppState, id: Uuid) -> Result<(), String> {
+    let vm = vm(state, id);
+    vm.stop(Duration::from_secs(10)).await?;
+    {
+        // a start that was under way has given up by now (or is still downloading the image)
+        let _one = vm.lifecycle.lock().await;
+        vm.stop(Duration::from_secs(10)).await?;
+        vm.remove_files().map_err(|e| format!("the environment's files can't be removed: {e}"))?;
+    }
+    sqlx::query("DELETE FROM cloud_envs WHERE id = $1").bind(id).execute(&state.db).await.map_err(|e| e.to_string())?;
+    state.cloud.remove(&id);
+    Ok(())
+}
+
+/// Notes that the environment is in use (it isn't stopped or deleted for being idle).
+pub async fn touch(state: &AppState, id: Uuid) {
+    let _ = sqlx::query("UPDATE cloud_envs SET last_used_at = now(), notice_at = NULL WHERE id = $1").bind(id).execute(&state.db).await;
+}
+
+/// The folder of a project (or of chats without one) in an environment, relative to
+/// [`seed::PROJECTS`]. It is fixed at first use, so renaming the project keeps its files.
+pub async fn folder(state: &AppState, env: Uuid, project: Option<(Uuid, &str)>) -> Result<String, sqlx::Error> {
+    let Some((project, name)) = project else {
+        sqlx::query("INSERT INTO cloud_folders (env_id, folder) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+            .bind(env)
+            .bind(CHATS_FOLDER)
+            .execute(&state.db)
+            .await?;
+        return Ok(CHATS_FOLDER.into());
+    };
+    if let Some(f) =
+        sqlx::query_scalar("SELECT folder FROM cloud_folders WHERE env_id = $1 AND project_id = $2").bind(env).bind(project).fetch_optional(&state.db).await?
+    {
+        return Ok(f);
+    }
+    let base = folder_name(name);
+    for n in 1..1000 {
+        let f = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+        let r = sqlx::query("INSERT INTO cloud_folders (env_id, project_id, folder) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+            .bind(env)
+            .bind(project)
+            .bind(&f)
+            .execute(&state.db)
+            .await;
+        match r {
+            Ok(r) if r.rows_affected() == 1 => return Ok(f),
+            // another answer made it meanwhile
+            Err(sqlx::Error::Database(e)) if e.constraint() == Some("cloud_folders_project") => break,
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+    }
+    sqlx::query_scalar("SELECT folder FROM cloud_folders WHERE env_id = $1 AND project_id = $2").bind(env).bind(project).fetch_one(&state.db).await
+}
+
+/// A folder name for a project: lowercase letters, digits and `-`.
+fn folder_name(project: &str) -> String {
+    let s: String = project.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    let s: String = s.chars().take(40).collect();
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() || s == CHATS_FOLDER { format!("project-{s}").trim_end_matches('-').to_string() } else { s }
+}
+
+// ---- in an answer --------------------------------------------------------------------------
+
+/// Where an answer's code tools act: a folder in an environment.
+pub struct Target {
+    pub env: Env,
+    pub config: CloudConfig,
+    /// the project's own environment (not the person's)
+    pub shared: bool,
+    pub project: Option<String>,
+    pub folder: String,
+    pub git_url: Option<String>,
+    pub workspace: tools::Workspace,
+    /// `None` until the answer has prepared it
+    prepared: Mutex<Option<Result<tools::Info, String>>>,
+}
+
+impl Target {
+    pub fn env_id(&self) -> Uuid {
+        self.env.id
+    }
+
+    pub fn error(&self) -> Option<String> {
+        match &*self.prepared.lock().expect("prepared") {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    /// What the model is told about working there.
+    pub fn system_note(&self) -> String {
+        let info = self.prepared.lock().expect("prepared").clone();
+        let place = match (&self.project, self.shared) {
+            (Some(p), true) => format!("the project \"{}\"'s cloud environment, which everyone the project is shared with works in", clip(p, 200)),
+            (Some(p), false) => format!("the user's cloud environment, in the folder of the project \"{}\"", clip(p, 200)),
+            (None, _) => "the user's cloud environment, in its folder for chats without a project".into(),
+        };
+        let mut s = format!(
+            " You are working in {place}: a Linux virtual machine (Ubuntu) on the organization's Agora server, not on the user's computer. \
+             Your file and command tools act in the folder {} there, with paths relative to it; you may use sudo to install what you need. \
+             Look at the code before you change it (collect_files gathers what a task is about in one call), keep changes small and in the project's style, \
+             and check your work by building or running the tests when the project has them. The user sees every tool call{}. \
+             The environment keeps running between answers, and commands started with `background` (dev servers, watchers, long jobs) go on after your \
+             answer; {}. Tell the user what you leave running.",
+            self.workspace.root,
+            if self.config.approval == "auto" { "" } else { " and may decline one: then don't retry it, ask what they'd prefer" },
+            match (self.env.keep_running, self.config.idle_stop_minutes) {
+                (true, _) | (_, 0) => "it stays up when nobody uses it".to_string(),
+                (false, m) =>
+                    format!("it stops (with everything running in it) after {m} minutes without use, unless the user keeps it running on its page in Agora"),
+            }
+        );
+        if !self.config.network {
+            s.push_str(" It has no network access.");
+        }
+        match info {
+            Some(Ok(info)) => {
+                if let Some(n) = &info.note {
+                    s.push(' ');
+                    s.push_str(n);
+                }
+                if !info.summary.is_empty() {
+                    s.push_str(&format!(" About the folder: {}", clip(&info.summary, 2000)));
+                }
+                s.push_str(&format!(
+                    "\n\nNotes that last: the file {} in the folder holds what earlier sessions noted about the project. When you learn something that will \
+                     matter in later sessions (how to build and test, conventions, decisions the user made, pitfalls), add it there with your file tools, \
+                     in a few lines; correct what turned out wrong. Don't note what the code or git history already says.",
+                    crate::desktop::MEMORY_FILE
+                ));
+                if let Some(m) = info.memory.as_deref().filter(|x| !x.trim().is_empty()) {
+                    s.push_str(&format!("\n\n<project-notes file=\"{}\">\n{}\n</project-notes>", crate::desktop::MEMORY_FILE, m.trim()));
+                }
+                if let Some(i) = info.instructions.as_deref().filter(|x| !x.trim().is_empty()) {
+                    s.push_str(&format!(
+                        "\n\nThe project's instructions for you (follow them unless the user says otherwise):\n<project-instructions>\n{}\n</project-instructions>",
+                        i.trim()
+                    ));
+                }
+            }
+            Some(Err(e)) => s.push_str(&format!(" The environment couldn't be started for this answer ({e}), so your tools there fail; tell the user.")),
+            None => {}
+        }
+        s
+    }
+
+    /// Starts the environment if needed and gets the folder ready; shown in the chat as a
+    /// part of its own. Waits at most until `cancel`.
+    pub async fn prepare(&self, state: &AppState, publish: impl Fn(Value), cancel: &CancellationToken) {
+        let id = format!("cloud-{}", self.env.id);
+        let part = |status: &str, detail: Option<&str>| {
+            json!({ "type": "part", "part": {
+                "type": "cloud", "id": id, "status": status, "detail": detail, "envId": self.env.id,
+                "shared": self.shared, "project": self.project, "folder": self.workspace.root } })
+        };
+        let vm = self.workspace.vm.clone();
+        let result = if vm.is_ready() {
+            Ok(())
+        } else {
+            publish(part("starting", Some("Starting the cloud environment")));
+            let (st, env, cfg) = (state.clone(), self.env.clone(), self.config.clone());
+            // in a task of its own: stopping the answer doesn't break off a start
+            let mut start = tokio::spawn(async move { ensure_running(&st, &env, &cfg).await.map(|_| ()) });
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let mut shown = String::new();
+            loop {
+                tokio::select! {
+                    r = &mut start => break r.unwrap_or_else(|e| Err(e.to_string())),
+                    _ = cancel.cancelled() => break Err("stopped by the user".into()),
+                    _ = tick.tick() => {
+                        if let Some(d) = vm.phase().detail().filter(|d| *d != shown) {
+                            shown = d.to_string();
+                            publish(part("starting", Some(d)));
+                        }
+                    }
+                }
+            }
+        };
+        let prepared = match result {
+            Ok(()) => self.workspace.prepare(self.git_url.as_deref()).await,
+            Err(e) => Err(e),
+        };
+        match &prepared {
+            Ok(_) => publish(part("ready", None)),
+            Err(e) => publish(part("error", Some(e))),
+        }
+        touch(state, self.env.id).await;
+        *self.prepared.lock().expect("prepared") = Some(prepared);
+    }
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Target").field("env", &self.env.id).field("shared", &self.shared).field("folder", &self.folder).finish()
+    }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { s.chars().take(max).collect::<String>() + "…" }
+}
+
+/// Gives an answer the code tools in a cloud environment: the person's own, or for a project
+/// with an environment of its own, the project's. `desktop`: the tools of their desktop app,
+/// if the request came from it (its code tools give way). `None` when they may not have one.
+pub async fn session(state: &AppState, user: &User, project: Option<&crate::routes::projects::Context>, desktop: Option<Session>) -> Option<Session> {
+    let cfg = policy(state, user.id).await?;
+    let shared = project.filter(|p| p.shared_env && cfg.shared_projects);
+    let env = match shared {
+        Some(p) => project_env(state, p.id, &cfg).await,
+        None => own_env(state, user.id, &cfg).await,
+    };
+    let env = env.map_err(|e| tracing::error!("cloud environment: {e}")).ok()?;
+    let folder = folder(state, env.id, project.map(|p| (p.id, p.name.as_str()))).await.map_err(|e| tracing::error!("cloud folder: {e}")).ok()?;
+    let target = Target {
+        workspace: tools::Workspace { vm: vm(state, env.id), root: format!("{}/{folder}", seed::PROJECTS) },
+        shared: shared.is_some(),
+        project: project.map(|p| p.name.clone()),
+        git_url: project.and_then(|p| p.git_url.clone()),
+        folder,
+        env,
+        prepared: Mutex::new(None),
+        config: cfg,
+    };
+    let mut s = match desktop {
+        Some(s) => s,
+        None => {
+            Session { device_id: None, tools: vec![], policy: crate::desktop::policy(state, user.id).await.unwrap_or_default(), workspace: None, cloud: None }
+        }
+    };
+    s.tools.retain(|t| t.feature != "code");
+    s.workspace = None;
+    let ask_first = target.config.approval != "auto";
+    let cloud_tools: Vec<SessionTool> = crate::desktop::code_tools()
+        .into_iter()
+        .map(|mut def| {
+            def.description = def.description.replace("dev container", "cloud environment");
+            let ask = ask_first && matches!(def.name.as_str(), "write_file" | "edit_file" | "run_command");
+            SessionTool { remote_name: def.name.clone(), def, feature: "code", connector: None, approval: if ask { "ask" } else { "auto" }.into() }
+        })
+        .collect();
+    s.tools.splice(0..0, cloud_tools);
+    s.cloud = Some(Arc::new(target));
+    Some(s)
+}
+
+/// Runs a code tool in the answer's environment: asks the person first when the settings want
+/// that. `status` is told when the call waits for them and when it runs.
+pub async fn call(
+    state: &AppState,
+    user: Uuid,
+    target: &Target,
+    tool: &SessionTool,
+    call_id: &str,
+    input: &Value,
+    timeout_secs: u64,
+    cancel: &CancellationToken,
+    status: impl Fn(&str),
+    progress: &mut (dyn FnMut(&str) + Send),
+) -> Done {
+    let failed = |status: &'static str, msg: &str| Done { content: msg.to_string(), is_error: true, status, media: vec![] };
+    // what an administrator withdrew since the answer began isn't run any more
+    let Some(cfg) = policy(state, user).await else {
+        return failed("blocked", "Not allowed: the organization doesn't grant cloud environments to the user (any more).");
+    };
+    if target.shared && !cfg.shared_projects {
+        return failed("blocked", "Not allowed: projects can't have environments of their own any more.");
+    }
+    if let Some(e) = target.error() {
+        return failed("error", &format!("The cloud environment isn't available: {e}."));
+    }
+    if tool.approval == "ask" {
+        status("asking");
+        match crate::mcp::ask(state, user, call_id, cancel).await {
+            Some(true) => status("running"),
+            Some(false) => return failed("denied", "The user declined this action."),
+            None if cancel.is_cancelled() => return failed("error", "Stopped by the user."),
+            None => return failed("timeout", "The user didn't confirm this action in time; it didn't run."),
+        }
+    }
+    // it may have stopped since (for being idle, or someone stopped it)
+    if !target.workspace.vm.is_ready() {
+        let env = load(state, target.env.id).await.ok().flatten().unwrap_or_else(|| target.env.clone());
+        if let Err(e) = ensure_running(state, &env, &cfg).await {
+            return failed("error", &format!("The cloud environment can't be started: {e}."));
+        }
+    }
+    touch(state, target.env.id).await;
+    let run = target.workspace.run_tool(&tool.remote_name, input, cfg.command_timeout_secs, cancel, progress);
+    let out = tokio::select! {
+        o = run => o,
+        _ = tokio::time::sleep(Duration::from_secs(timeout_secs.clamp(10, 86_400))) => return failed("timeout", "The tool took too long and was stopped."),
+    };
+    touch(state, target.env.id).await;
+    if cancel.is_cancelled() && out.is_error {
+        return failed("error", "Stopped by the user.");
+    }
+    let most = if tool.remote_name == "collect_files" { 150_000 } else { 60_000 };
+    let mut content = out.content.replace('\0', "");
+    if content.chars().count() > most {
+        content = content.chars().take(most).collect::<String>() + "\n\n[The output was longer; the rest was cut off.]";
+    }
+    Done { content, is_error: out.is_error, status: if out.is_error { "error" } else { "ok" }, media: if out.is_error { vec![] } else { out.media } }
+}
+
+// ---- housekeeping --------------------------------------------------------------------------
+
+/// Connects to the environments that still run, starts those kept running, and from then on
+/// stops idle ones and deletes those nobody needs any more.
+pub fn spawn(state: &AppState) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let envs: Vec<Env> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {ENV_COLUMNS} FROM cloud_envs e"))).fetch_all(&state.db).await.unwrap_or_default();
+        for env in &envs {
+            let vm = vm(&state, env.id);
+            if vm.pid().is_some() {
+                vm.set_phase(Phase::Starting("Connecting".into()));
+                vm.attach();
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        loop {
+            if let Err(e) = tend(&state).await {
+                tracing::error!("cloud housekeeping failed: {e:#}");
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
+}
+
+async fn tend(state: &AppState) -> anyhow::Result<()> {
+    let cfg = config(state).await;
+    let envs: Vec<Env> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {ENV_COLUMNS} FROM cloud_envs e"))).fetch_all(&state.db).await?;
+    let now = chrono::Utc::now();
+    for env in envs {
+        let vm = vm(state, env.id);
+        let running = vm.pid().is_some();
+        let idle = now - env.last_used_at;
+        // asked whether it is still needed, and nobody answered
+        if cfg.delete_after_days > 0
+            && let Some(at) = env.notice_at
+            && now - at > chrono::Duration::days(cfg.delete_after_days as i64)
+        {
+            match delete(state, env.id).await {
+                Ok(()) => {
+                    crate::audit::log(
+                        state,
+                        None,
+                        None,
+                        "cloud.deleted",
+                        Some(("cloud_env", env.id.to_string())),
+                        json!({ "reason": "unused", "user": env.user_id, "project": env.project_id, "lastUsedAt": env.last_used_at, "noticeAt": at }),
+                    )
+                    .await;
+                }
+                Err(e) => tracing::warn!(env = %env.id, "unused cloud environment couldn't be deleted: {e}"),
+            }
+            continue;
+        }
+        if cfg.notice_after_days > 0 && env.notice_at.is_none() && idle > chrono::Duration::days(cfg.notice_after_days as i64) {
+            sqlx::query("UPDATE cloud_envs SET notice_at = now() WHERE id = $1 AND notice_at IS NULL").bind(env.id).execute(&state.db).await?;
+            crate::audit::log(
+                state,
+                None,
+                None,
+                "cloud.notice",
+                Some(("cloud_env", env.id.to_string())),
+                json!({ "user": env.user_id, "project": env.project_id, "lastUsedAt": env.last_used_at, "deleteAfterDays": cfg.delete_after_days }),
+            )
+            .await;
+        }
+        let keep = env.keep_running && cfg.allow_keep_running;
+        if running && !keep && cfg.idle_stop_minutes > 0 && idle > chrono::Duration::minutes(cfg.idle_stop_minutes as i64) && vm.lifecycle.try_lock().is_ok() {
+            match stop(state, env.id).await {
+                Ok(()) => {
+                    crate::audit::log(
+                        state,
+                        None,
+                        None,
+                        "cloud.stopped",
+                        Some(("cloud_env", env.id.to_string())),
+                        json!({ "reason": "idle", "idleMinutes": idle.num_minutes() }),
+                    )
+                    .await;
+                }
+                Err(e) => tracing::warn!(env = %env.id, "idle cloud environment couldn't be stopped: {e}"),
+            }
+        }
+        // kept running: up again after the server restarted (not after it failed to start)
+        if keep && !running && matches!(vm.phase(), Phase::Stopped) && env.last_error.is_none() {
+            let (st, cfg) = (state.clone(), cfg.clone());
+            tokio::spawn(async move {
+                if ensure_running(&st, &env, &cfg).await.is_ok() {
+                    crate::audit::log(&st, None, None, "cloud.started", Some(("cloud_env", env.id.to_string())), json!({ "reason": "keepRunning" })).await;
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn folder_names() {
+        assert_eq!(super::folder_name("Website Relaunch 2027"), "website-relaunch-2027");
+        assert_eq!(super::folder_name("  Ünïcode / ../ hack "), "n-code-hack");
+        assert_eq!(super::folder_name("chats"), "project-chats");
+        assert_eq!(super::folder_name("!!!"), "project");
+        assert!(super::folder_name(&"x".repeat(100)).len() <= 40);
+    }
+
+    #[test]
+    fn settings_are_checked() {
+        let ok = super::CloudConfig::default().clean().unwrap();
+        assert_eq!(ok.approval, "ask");
+        let bad = super::CloudConfig { approval: "maybe".into(), ..Default::default() };
+        assert!(bad.clean().is_err());
+        let bad = super::CloudConfig { image_sha256: "abc".into(), ..Default::default() };
+        assert!(bad.clean().is_err());
+        let bad = super::CloudConfig { memory_mib: 100, ..Default::default() };
+        assert!(bad.clean().is_err());
+        let c = super::CloudConfig { image: " /srv/img.qcow2 ".into(), image_sha256: "A".repeat(64), max_running: 0, ..Default::default() }.clean().unwrap();
+        assert_eq!((c.image.as_str(), c.image_sha256.as_str(), c.max_running), ("/srv/img.qcow2", "a".repeat(64).as_str(), 1));
+    }
+    /// Boots a real VM and uses the tools in it. Slow; needs QEMU and a cloud image:
+    /// `AGORA_TEST_IMAGE=ubuntu.img AGORA_RUNNER_BIN=target/release/agora AGORA_CLOUD_DIR=/tmp/ac AGORA_CLOUD_ACCEL=kvm:tcg cargo test -p agora --lib vm_end_to_end -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn vm_end_to_end() {
+        use clap::Parser;
+        use std::time::{Duration, Instant};
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            config: crate::config::Config,
+        }
+        let cfg = Cli::parse_from(["agora"]).config;
+        let id = uuid::Uuid::now_v7();
+        let vm = super::vm::Vm::new(id, cfg.cloud_dir.join("envs").join(id.to_string()));
+        let spec = super::vm::Spec {
+            cpus: 4,
+            memory_mib: 2048,
+            disk_gib: 10,
+            image: std::env::var("AGORA_TEST_IMAGE").unwrap().into(),
+            network: true,
+            hostname: "agora-e2e".into(),
+        };
+        let t = Instant::now();
+        vm.start(&cfg, &spec, Duration::from_secs(1200)).await.unwrap_or_else(|e| panic!("{e}\n{}", vm.console_tail(3000)));
+        println!("ready after {:?}", t.elapsed());
+        let ws = super::tools::Workspace { vm: vm.clone(), root: format!("{}/demo", super::seed::PROJECTS) };
+        let info = ws.prepare(Some("https://github.com/octocat/Hello-World.git")).await.unwrap();
+        println!("prepare: {info:?}");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut shown = String::new();
+        let mut progress = |s: &str| shown.push_str(s);
+        for (tool, input) in [
+            ("list_files", serde_json::json!({})),
+            ("write_file", serde_json::json!({ "path": "src/hello.sh", "content": "echo hello from $(hostname)\n" })),
+            ("edit_file", serde_json::json!({ "path": "src/hello.sh", "old": "hello", "new": "greetings" })),
+            ("read_file", serde_json::json!({ "path": "src/hello.sh" })),
+            ("run_command", serde_json::json!({ "command": "sh src/hello.sh; id -un; sleep 2; echo done" })),
+            ("search_files", serde_json::json!({ "pattern": "greet" })),
+            ("collect_files", serde_json::json!({ "terms": ["greetings", "README"] })),
+            ("run_command", serde_json::json!({ "command": "for i in 1 2 3; do echo tick $i; sleep 1; done", "background": true })),
+        ] {
+            let out = ws.run_tool(tool, &input, 300, &cancel, &mut progress).await;
+            println!("--- {tool} (error: {})\n{}", out.is_error, out.content.chars().take(600).collect::<String>());
+            assert!(!out.is_error, "{tool} failed");
+        }
+        println!("jobs: {:?}", super::tools::jobs(&vm).await);
+        let t = Instant::now();
+        vm.stop(Duration::from_secs(120)).await.unwrap();
+        println!("stopped after {:?}", t.elapsed());
+        assert!(vm.pid().is_none());
+        vm.remove_files().unwrap();
+    }
+
+    /// `AGORA_TEST_SEED=/path/seed.iso AGORA_TEST_RUNNER=/path/agora cargo test -- --ignored seed_for_manual_boot`
+    #[test]
+    #[ignore]
+    fn seed_for_manual_boot() {
+        let out = std::env::var("AGORA_TEST_SEED").unwrap();
+        let runner = std::fs::read(std::env::var("AGORA_TEST_RUNNER").unwrap()).unwrap();
+        super::seed::write(std::path::Path::new(&out), "test-1", "agora-test", &runner).unwrap();
+    }
+}
