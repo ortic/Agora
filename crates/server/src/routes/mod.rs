@@ -2,6 +2,7 @@ pub mod admin;
 pub mod auth;
 pub mod chats;
 pub mod cloud;
+pub mod cloud_files;
 pub mod connectors;
 pub mod desktop;
 pub mod mcp;
@@ -53,6 +54,15 @@ pub fn api() -> Router<AppState> {
         .route("/cloud/envs/{id}/stop", post(cloud::stop))
         .route("/cloud/envs/{id}/restart", post(cloud::restart))
         .route("/cloud/envs/{id}/folders/{folder}", patch(cloud::update_folder))
+        .route("/cloud/envs/{id}/ports", post(cloud::add_port))
+        .route("/cloud/envs/{id}/files", get(cloud_files::list).delete(cloud_files::delete))
+        .route("/cloud/envs/{id}/files/download", get(cloud_files::download))
+        // (the body is read as it comes: the API's limit for bodies doesn't apply to it)
+        .route("/cloud/envs/{id}/files/upload", axum::routing::put(cloud_files::upload))
+        .route("/cloud/envs/{id}/files/folder", post(cloud_files::make_folder))
+        .route("/cloud/envs/{id}/files/move", post(cloud_files::rename))
+        .route("/cloud/envs/{id}/files/text", get(cloud_files::read_text).put(cloud_files::write_text))
+        .route("/cloud/envs/{id}/ports/{port}", axum::routing::delete(cloud::delete_port))
         .route("/cloud/envs/{id}/console", get(cloud::console))
         .route("/cloud/envs/{id}/login", get(cloud::login).post(cloud::renew_login))
         .route("/cloud/envs/{id}/terminal", get(cloud::terminal))
@@ -179,7 +189,9 @@ struct NotEventStream;
 impl tower_http::compression::predicate::Predicate for NotEventStream {
     fn should_compress<B: axum::body::HttpBody>(&self, response: &axum::http::Response<B>) -> bool {
         let sse = response.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/event-stream"));
-        !sse && tower_http::compression::predicate::DefaultPredicate::new().should_compress(response)
+        // downloads (a cloud environment's files) keep their length, so browsers show progress
+        let download = response.headers().contains_key(axum::http::header::CONTENT_DISPOSITION);
+        !sse && !download && tower_http::compression::predicate::DefaultPredicate::new().should_compress(response)
     }
 }
 

@@ -235,6 +235,18 @@ export interface CloudPart {
 }
 
 /** A virtual machine on the server, the person's own or a shared project's. */
+export interface CloudPort {
+  id: string
+  name: string
+  /** the server's port */
+  port: number
+  /** the port in the environment it leads to */
+  guestPort: number
+  kind: 'tcp' | 'http'
+  /** tcp: host:port; http: an https:// URL */
+  address: string
+}
+
 export interface CloudEnv {
   id: string
   kind: 'own' | 'project'
@@ -269,6 +281,10 @@ export interface CloudEnv {
     /** the port in the environment it leads to */
     guestPort: number
   }[]
+  /** more ports leading into it: a database (tcp, passed on as it is) or another web app */
+  ports: CloudPort[]
+  /** the server has ports for apps, so more can be added */
+  portsAvailable: boolean
   /** app addresses work only on the server itself (an SSH tunnel to them) */
   portsLocalOnly: boolean
   runnerVersion: string | null

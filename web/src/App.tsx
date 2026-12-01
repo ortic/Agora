@@ -14,6 +14,7 @@ import { CloudPage } from './pages/Cloud'
 
 // (xterm.js is big: loaded when a terminal is opened)
 const TerminalPage = lazy(() => import('./pages/Terminal'))
+const FilesPage = lazy(() => import('./pages/Files'))
 
 export function useMe() {
   return useQuery({ queryKey: ['me'], queryFn: () => api.get<Me>('/me'), staleTime: 60_000 })
@@ -39,6 +40,7 @@ export function App() {
         <Route path="/projects/:id" element={<ProjectPage me={me.data!} />} />
         <Route path="/cloud" element={<CloudPage />} />
         <Route path="/cloud/:id/terminal" element={<Suspense fallback={null}><TerminalPage /></Suspense>} />
+        <Route path="/cloud/:id/files" element={<Suspense fallback={null}><FilesPage /></Suspense>} />
         <Route path="/desktop/link" element={<DesktopLink />} />
         <Route path="/settings/*" element={<SettingsPage me={me.data!} />} />
         <Route path="/help/*" element={<HelpPage me={me.data!} />} />

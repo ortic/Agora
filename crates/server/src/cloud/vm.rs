@@ -477,19 +477,28 @@ impl Vm {
         }
     }
 
+    /// The user-mode network's name (`net0`; VMs started before it was named have another).
+    async fn user_net(&self) -> Result<String, String> {
+        let info = self.hmp("info network").await?;
+        info.lines()
+            .find(|l| l.contains("type=user"))
+            .and_then(|l| l.trim().trim_start_matches('\\').trim().split(':').next().map(str::to_string))
+            .ok_or_else(|| "the VM has no network".to_string())
+    }
+
     /// Forwards port `host` of the server (on 127.0.0.1) to `guest` in the running VM, in place
     /// of an earlier forward of that port.
     pub async fn hostfwd(&self, host: u16, guest: u16) -> Result<(), String> {
-        // the user-mode network's name (`net0`; VMs started before it was named have another)
-        let info = self.hmp("info network").await?;
-        let net = info
-            .lines()
-            .find(|l| l.contains("type=user"))
-            .and_then(|l| l.trim().trim_start_matches('\\').trim().split(':').next().map(str::to_string))
-            .ok_or("the VM has no network")?;
+        let net = self.user_net().await?;
         let _ = self.hmp(&format!("hostfwd_remove {net} tcp:127.0.0.1:{host}")).await;
         let out = self.hmp(&format!("hostfwd_add {net} tcp:127.0.0.1:{host}-:{guest}")).await?;
         if out.trim().is_empty() { Ok(()) } else { Err(out.trim().to_string()) }
+    }
+
+    /// Takes a forward of the running VM off again.
+    pub async fn hostfwd_remove(&self, host: u16) -> Result<(), String> {
+        let net = self.user_net().await?;
+        self.hmp(&format!("hostfwd_remove {net} tcp:127.0.0.1:{host}")).await.map(|_| ())
     }
 
     /// Removes the VM's disk and everything else of it (it must be stopped).

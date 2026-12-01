@@ -13,6 +13,7 @@
 //! which connects to them again at start-up).
 
 pub mod auto;
+pub mod files;
 pub mod collect;
 pub mod iso;
 pub mod ports;
@@ -327,7 +328,7 @@ async fn start_locked(state: &AppState, vm: &Arc<Vm>, env: &Env, cfg: &CloudConf
             ports::assign(state, env.id).await;
             // (a port something else holds would keep QEMU from starting at all)
             let mut fwd = Vec::new();
-            for p in ports::of_env(state, env.id).await {
+            for p in ports::all_of_env(state, env.id).await {
                 match std::net::TcpListener::bind(("127.0.0.1", p.port as u16)) {
                     Ok(_) => fwd.push((p.port as u16, p.guest_port as u16)),
                     Err(e) => tracing::warn!(env = %env.id, port = p.port, "the app port is taken on the server, so it isn't forwarded: {e}"),
@@ -410,7 +411,7 @@ pub async fn stop(state: &AppState, id: Uuid) -> Result<(), String> {
 /// Stops an environment and removes it with its disk.
 pub async fn delete(state: &AppState, id: Uuid) -> Result<(), String> {
     let vm = vm(state, id);
-    let published = ports::of_env(state, id).await;
+    let published = ports::all_of_env(state, id).await;
     vm.stop(Duration::from_secs(10)).await?;
     {
         // a start that was under way has given up by now (or is still downloading the image)
@@ -421,7 +422,7 @@ pub async fn delete(state: &AppState, id: Uuid) -> Result<(), String> {
     sqlx::query("DELETE FROM cloud_envs WHERE id = $1").bind(id).execute(&state.db).await.map_err(|e| e.to_string())?;
     state.cloud.remove(&id);
     for p in published {
-        ports::unpublish(state, p.port).await;
+        ports::unpublish(state, p.port, &p.kind).await;
     }
     Ok(())
 }
@@ -495,6 +496,8 @@ pub struct Target {
     /// the folder's app: the port in the environment, where people open it, and whether that
     /// is only on the server itself (once prepared)
     app: Mutex<Option<(i32, String, bool)>>,
+    /// the environment's other ports: name, kind, the port in it, where people reach it
+    extra_ports: Mutex<Vec<(String, String, i32, String)>>,
 }
 
 impl Target {
@@ -549,6 +552,22 @@ impl Target {
                  folder there (a Docker container with `-p {guest}:<its port>`), and give the user that address when it runs. The user can change \
                  the port in the environment on the environment's page in Agora.",
                 if local { " on the server itself (they need an SSH tunnel to it)" } else { "" }
+            ));
+        }
+        let extra = self.extra_ports.lock().expect("ports").clone();
+        if !extra.is_empty() {
+            let list: Vec<String> = extra
+                .iter()
+                .map(|(name, kind, guest, at)| {
+                    if kind == "tcp" { format!("{name}: TCP port {guest} in the environment, at {at}") } else { format!("{name}: web app on port {guest}, at {at}") }
+                })
+                .collect();
+            s.push_str(&format!(
+                " The user also made these ports of the environment reachable{}: {}. What serves them has to listen on all addresses \
+                 (0.0.0.0, e.g. MariaDB's `bind-address`), not only 127.0.0.1, and database users must be allowed from other hosts (`'user'@'%'`). \
+                 The user adds and removes such ports on the environment's page in Agora.",
+                if extra.iter().any(|e| e.3.contains("127.0.0.1")) { " (on the server itself: they need an SSH tunnel to it)" } else { " (for everyone in the tailnet)" },
+                list.join("; ")
             ));
         }
         match info {
@@ -629,6 +648,14 @@ impl Target {
                 .into_iter()
                 .find(|p| p.folder == self.folder)
                 .map(|p| (p.guest_port, ports::address(&state.config, p.port), ports::local_only(&state.config)));
+            *self.extra_ports.lock().expect("ports") = ports::extra_of_env(state, self.env.id)
+                .await
+                .into_iter()
+                .map(|p| {
+                    let at = if p.kind == "tcp" { ports::tcp_address(&state.config, p.port) } else { ports::address(&state.config, p.port) };
+                    (p.folder, p.kind, p.guest_port, at)
+                })
+                .collect();
         }
         match &prepared {
             Ok(_) => publish(part("ready", None)),
@@ -671,6 +698,7 @@ pub async fn session(state: &AppState, user: &User, project: Option<&crate::rout
         env,
         prepared: Mutex::new(None),
         app: Mutex::new(None),
+        extra_ports: Mutex::new(vec![]),
         config: cfg,
     };
     let mut s = match desktop {
@@ -882,6 +910,114 @@ mod tests {
         let c = super::CloudConfig { image: " /srv/img.qcow2 ".into(), image_sha256: "A".repeat(64), max_running: 0, ..Default::default() }.clean().unwrap();
         assert_eq!((c.image.as_str(), c.image_sha256.as_str(), c.max_running), ("/srv/img.qcow2", "a".repeat(64).as_str(), 1));
     }
+    /// Boots a real VM and uses the file manager in it, and a plain TCP port forwarded into it
+    /// (as for a database). Slow; needs QEMU and a cloud image, like `vm_end_to_end`:
+    /// `AGORA_TEST_IMAGE=ubuntu.img AGORA_RUNNER_BIN=target/release/agora AGORA_CLOUD_DIR=/tmp/ac cargo test -p agora --lib vm_files -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn vm_files() {
+        use super::files;
+        use clap::Parser;
+        use std::io::{Read, Write};
+        use std::time::Duration;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            config: crate::config::Config,
+        }
+        let cfg = Cli::parse_from(["agora"]).config;
+        let id = uuid::Uuid::now_v7();
+        let vm = super::vm::Vm::new(id, cfg.cloud_dir.join("envs").join(id.to_string()));
+        let spec = super::vm::Spec {
+            cpus: 2,
+            memory_mib: 2048,
+            disk_gib: 10,
+            image: std::env::var("AGORA_TEST_IMAGE").unwrap().into(),
+            network: true,
+            hostname: "agora-files".into(),
+            forwards: vec![],
+        };
+        vm.start(&cfg, &spec, Duration::from_secs(1200)).await.unwrap_or_else(|e| panic!("{e}\n{}", vm.console_tail(3000)));
+        let home = "/home/agora";
+        let dir = format!("{home}/fm test");
+        files::make_dir(&vm, &dir).await.unwrap();
+        assert!(files::make_dir(&vm, &dir).await.is_err(), "a folder that is there");
+
+        // an upload of 9 MiB and a bit, in chunks, put in place at the end
+        let data: Vec<u8> = (0..(9 * 1024 * 1024 + 123)).map(|i: u32| (i % 251) as u8).collect();
+        let tmp = files::upload_start(&vm, &dir, "blob.bin", false).await.unwrap();
+        for c in data.chunks(files::WRITE_CHUNK) {
+            files::upload_chunk(&vm, &tmp, c).await.unwrap();
+        }
+        files::upload_finish(&vm, &tmp, &files::join(&dir, "blob.bin")).await.unwrap();
+        assert!(files::upload_start(&vm, &dir, "blob.bin", false).await.unwrap_err().contains("already there"));
+        let again = files::upload_start(&vm, &dir, "blob.bin", true).await.unwrap();
+        files::discard(&vm, &again).await;
+
+        // listed (the upload's temporary files are gone), read back in chunks as it was
+        files::write_text(&vm, &files::join(&dir, "Notes ü.md"), "# hi\nthere\n").await.unwrap();
+        let l = files::list(&vm, &dir).await.unwrap();
+        println!("{l:?}");
+        assert_eq!(l.path, dir);
+        let names: Vec<&str> = l.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["blob.bin", "Notes ü.md"]);
+        assert_eq!(l.entries[0].size, data.len() as u64);
+        let blob = files::join(&dir, "blob.bin");
+        let files::What::File(size) = files::what(&vm, &blob).await.unwrap() else { panic!("a file") };
+        let mut back = Vec::new();
+        while (back.len() as u64) < size {
+            let n = files::READ_CHUNK.min(size - back.len() as u64);
+            back.extend(files::read_chunk(&vm, &blob, back.len() as u64, n).await.unwrap());
+        }
+        assert!(back == data, "the download differs from the upload");
+        assert_eq!(files::read_text(&vm, &files::join(&dir, "Notes ü.md")).await.unwrap(), "# hi\nthere\n");
+        assert!(files::read_text(&vm, &blob).await.is_err(), "9 MiB isn't shown as text");
+
+        // a folder packed, moved, deleted
+        let (archive, n) = files::pack(&vm, &dir).await.unwrap();
+        assert!(archive.starts_with("/tmp/agora-download-") && n > 1000, "{archive} {n}");
+        let listed = vm.exec("tar -tzf \"$1\"", &[&archive], None, None, Duration::from_secs(30)).await.unwrap();
+        assert!(String::from_utf8_lossy(&listed.stdout).contains("fm test/blob.bin"));
+        files::discard(&vm, &archive).await;
+        files::rename(&vm, &dir, &format!("{home}/moved")).await.unwrap();
+        assert!(files::list(&vm, &dir).await.is_err(), "moved away");
+        assert!(files::rename(&vm, &format!("{home}/moved"), home).await.is_err(), "onto something that is there");
+        files::delete(&vm, &format!("{home}/moved")).await.unwrap();
+        assert!(files::delete(&vm, "/").await.is_err());
+        assert!(files::list(&vm, "/nowhere").await.unwrap_err().contains("no such folder"));
+
+        // a TCP port, as for a database: a server on 0.0.0.0 in the VM, reached through the forward
+        vm.exec(
+            "nohup python3 -c 'import socket\ns=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((\"0.0.0.0\",3306));s.listen()\nwhile 1:\n c,_=s.accept();c.sendall(b\"hello \"+c.recv(100));c.close()' >/dev/null 2>&1 &",
+            &[],
+            None,
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        vm.hostfwd(18463, 3306).await.unwrap();
+        let mut answer = String::new();
+        for _ in 0..50 {
+            if let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", 18463)) {
+                c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                c.write_all(b"db").unwrap();
+                answer.clear();
+                let _ = c.read_to_string(&mut answer);
+                if answer == "hello db" {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(answer, "hello db");
+        vm.hostfwd_remove(18463).await.unwrap();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", 18463)).is_err(), "the forward is gone");
+
+        vm.stop(Duration::from_secs(30)).await.unwrap();
+        vm.remove_files().unwrap();
+    }
+
     /// Boots a real VM and uses the tools in it. Slow; needs QEMU and a cloud image:
     /// `AGORA_TEST_IMAGE=ubuntu.img AGORA_RUNNER_BIN=target/release/agora AGORA_CLOUD_DIR=/tmp/ac AGORA_CLOUD_ACCEL=kvm:tcg cargo test -p agora --lib vm_end_to_end -- --ignored --nocapture`
     #[tokio::test(flavor = "multi_thread")]

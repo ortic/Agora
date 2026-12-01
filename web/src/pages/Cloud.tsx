@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Globe, Play, Server, Square, Terminal, Trash2 } from 'lucide-react'
-import { ago, api, plural, type CloudEnv, type CloudInfo } from '../api'
+import { Database, FolderOpen, Globe, Play, Plus, Server, Square, Terminal, Trash2, X } from 'lucide-react'
+import { ago, api, plural, type CloudEnv, type CloudInfo, type CloudPort } from '../api'
 import { CopyButton, Dialog, ErrorText } from '../ui'
 
 export const gib = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1024 ** 3).toFixed(1)} GiB` : `${Math.max(0, Math.round(bytes / 1024 ** 2))} MiB`)
@@ -160,6 +160,7 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
           )}
         </div>
       )}
+      {(env.ports.length > 0 || (env.manage && env.portsAvailable)) && <Ports env={env} />}
       {!!env.jobs?.length && (
         <div style={{ marginTop: 12 }}>
           <div className="muted" style={{ fontSize: 13, marginBottom: 4 }}>Running in the background</div>
@@ -185,9 +186,14 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
       {env.manage && (
         <div className="row" style={{ gap: 8, marginTop: 14 }}>
           {env.status === 'running' && (
-            <Link to={`/cloud/${env.id}/terminal`} className="btn">
-              <Terminal size={14} /> Terminal
-            </Link>
+            <>
+              <Link to={`/cloud/${env.id}/terminal`} className="btn">
+                <Terminal size={14} /> Terminal
+              </Link>
+              <Link to={`/cloud/${env.id}/files`} className="btn">
+                <FolderOpen size={14} /> Files
+              </Link>
+            </>
           )}
           <button className="btn" onClick={() => setConsole(true)}>Console output</button>
           <span className="grow" />
@@ -240,6 +246,106 @@ function FolderRow({ env, folder: f }: { env: CloudEnv; folder: CloudEnv['folder
           <ErrorText error={save.error} />
         </div>
       )}
+    </div>
+  )
+}
+
+/** Ports a person can open into the environment for a database or another app. */
+const PRESETS: { label: string; name: string; port: number; kind: CloudPort['kind'] }[] = [
+  { label: 'MariaDB / MySQL', name: 'MariaDB', port: 3306, kind: 'tcp' },
+  { label: 'PostgreSQL', name: 'PostgreSQL', port: 5432, kind: 'tcp' },
+  { label: 'Redis', name: 'Redis', port: 6379, kind: 'tcp' },
+  { label: 'MongoDB', name: 'MongoDB', port: 27017, kind: 'tcp' },
+  { label: 'Web app on 8080', name: 'Web app', port: 8080, kind: 'http' },
+]
+
+function Ports({ env }: { env: CloudEnv }) {
+  const qc = useQueryClient()
+  const done = () => qc.invalidateQueries({ queryKey: ['cloud'] })
+  const [adding, setAdding] = useState(false)
+  const [name, setName] = useState('')
+  const [guest, setGuest] = useState('')
+  const [kind, setKind] = useState<CloudPort['kind']>('tcp')
+  const add = useMutation({
+    mutationFn: () => api.post(`/cloud/envs/${env.id}/ports`, { name, guestPort: Number(guest), kind }),
+    onSuccess: () => {
+      setAdding(false)
+      setName('')
+      setGuest('')
+      done()
+    },
+  })
+  const remove = useMutation({ mutationFn: (id: string) => api.del(`/cloud/envs/${env.id}/ports/${id}`), onSuccess: done })
+  const preset = (label: string) => {
+    const p = PRESETS.find((x) => x.label === label)
+    if (!p) return
+    setName(p.name)
+    setGuest(String(p.port))
+    setKind(p.kind)
+  }
+  const hasTcp = env.ports.some((p) => p.kind === 'tcp')
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div className="muted" style={{ fontSize: 13, marginBottom: 4 }}>More ports</div>
+      {env.ports.length === 0 && !adding && (
+        <div className="faint" style={{ fontSize: 13 }}>None: add one to reach a database or another app in the environment from your computer.</div>
+      )}
+      {env.ports.map((p) => (
+        <div key={p.id} className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, padding: '3px 0' }}>
+          {p.kind === 'tcp' ? <Database size={12} className="faint" /> : <Globe size={12} className="faint" />}
+          <b style={{ fontWeight: 600 }}>{p.name}</b>
+          {p.kind === 'http' && !env.portsLocalOnly ? <a href={p.address} target="_blank" rel="noreferrer">{p.address}</a> : <code>{p.address}</code>}
+          {p.kind === 'tcp' && <CopyButton text={p.address} />}
+          <span className="faint">→ {p.guestPort} in the environment{p.kind === 'tcp' ? ' (TCP)' : ''}</span>
+          {env.manage && (
+            <button className="icon-btn" title={`Remove ${p.name}`} aria-label={`Remove ${p.name}`} disabled={remove.isPending} onClick={() => remove.mutate(p.id)}>
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      ))}
+      {hasTcp && (
+        <div className="faint" style={{ fontSize: 12.5, marginTop: 4 }}>
+          Connect with the host and port, e.g. <code>mysql -h {env.ports.find((p) => p.kind === 'tcp')!.address.replace(/:(\d+)$/, ' -P $1')}</code>
+          {env.portsLocalOnly ? ' on the server itself (an SSH tunnel from elsewhere)' : ' from any computer in your tailnet'}. The service has to listen on all addresses
+          (MariaDB: <code>bind-address = 0.0.0.0</code>; PostgreSQL: <code>listen_addresses = '*'</code>), and its users have to be allowed from other hosts
+          (<code>'app'@'%'</code>). There is no Agora sign-in in front: its own password is what protects it.
+        </div>
+      )}
+      <ErrorText error={remove.error} />
+      {env.manage && env.portsAvailable && (adding ? (
+        <div className="row" style={{ gap: 6, alignItems: 'flex-end', flexWrap: 'wrap', marginTop: 6 }}>
+          <label className="field" style={{ margin: 0 }}>
+            <span>Common</span>
+            <select className="input" style={{ height: 32 }} value="" onChange={(e) => preset(e.target.value)}>
+              <option value="">Choose…</option>
+              {PRESETS.map((p) => <option key={p.label}>{p.label}</option>)}
+            </select>
+          </label>
+          <label className="field" style={{ margin: 0, flex: '1 1 140px' }}>
+            <span>Name</span>
+            <input className="input" style={{ height: 32 }} value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder="MariaDB" />
+          </label>
+          <label className="field" style={{ margin: 0, width: 110 }}>
+            <span>Port in it</span>
+            <input className="input" style={{ height: 32 }} inputMode="numeric" value={guest} onChange={(e) => setGuest(e.target.value.replace(/\D/g, ''))} placeholder="3306" />
+          </label>
+          <label className="field" style={{ margin: 0 }}>
+            <span>Kind</span>
+            <select className="input" style={{ height: 32 }} value={kind} onChange={(e) => setKind(e.target.value as CloudPort['kind'])}>
+              <option value="tcp">TCP (database, cache)</option>
+              <option value="http">Web app</option>
+            </select>
+          </label>
+          <button className="btn primary" disabled={add.isPending || !name.trim() || !guest} onClick={() => add.mutate()}>Add</button>
+          <button className="btn ghost" onClick={() => setAdding(false)}>Cancel</button>
+        </div>
+      ) : (
+        <button className="btn small" style={{ marginTop: 6 }} onClick={() => setAdding(true)}>
+          <Plus size={13} /> Add a port
+        </button>
+      ))}
+      <ErrorText error={add.error} />
     </div>
   )
 }

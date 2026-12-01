@@ -19,7 +19,7 @@ use crate::cloud::{self, ENV_COLUMNS, Env};
 use crate::error::{ApiError, ApiResult};
 
 /// Who an environment belongs to, as shown.
-struct Owner {
+pub(crate) struct Owner {
     /// the project, for a project's environment
     project: Option<(Uuid, String)>,
     /// may stop for good, keep running and delete it
@@ -27,7 +27,7 @@ struct Owner {
 }
 
 /// An environment the person may see.
-async fn visible(state: &AppState, user: &User, id: Uuid) -> ApiResult<(Env, Owner)> {
+pub(crate) async fn visible(state: &AppState, user: &User, id: Uuid) -> ApiResult<(Env, Owner)> {
     let env = cloud::load(state, id).await?.ok_or(ApiError::NotFound("environment"))?;
     if let Some(u) = env.user_id {
         if u == user.id || user.is_admin() {
@@ -49,7 +49,7 @@ async fn visible(state: &AppState, user: &User, id: Uuid) -> ApiResult<(Env, Own
     Ok((env, Owner { project: Some((project, name)), manage: owner == user.id || user.is_admin() }))
 }
 
-fn managed(o: &Owner) -> ApiResult<()> {
+pub(crate) fn managed(o: &Owner) -> ApiResult<()> {
     if o.manage { Ok(()) } else { Err(ApiError::Denied("only the project's owner can do that with its environment".into())) }
 }
 
@@ -77,6 +77,11 @@ async fn env_json(state: &AppState, env: &Env, o: &Owner, cfg: &cloud::CloudConf
             "name": f, "path": format!("{}/{f}", cloud::seed::PROJECTS), "project": p, "chats": f == cloud::CHATS_FOLDER && p.is_none(),
             "port": port, "guestPort": guest, "address": port.map(|n| cloud::ports::address(&state.config, n)),
         })).collect::<Vec<_>>(),
+        "ports": cloud::ports::extra_with_ids(state, env.id).await.iter().map(|(id, p)| json!({
+            "id": id, "name": p.folder, "port": p.port, "guestPort": p.guest_port, "kind": p.kind,
+            "address": if p.kind == "tcp" { cloud::ports::tcp_address(&state.config, p.port) } else { cloud::ports::address(&state.config, p.port) },
+        })).collect::<Vec<_>>(),
+        "portsAvailable": cloud::ports::range(&state.config).is_some(),
         "portsLocalOnly": cloud::ports::local_only(&state.config),
         "runnerVersion": vm.runner_version.lock().expect("version").clone(),
         // runs with an older size than the settings give it: a restart applies them
@@ -253,10 +258,10 @@ pub async fn update_folder(
         .await?;
     let port = port.ok_or(ApiError::NotFound("folder"))?;
     if let Some(port) = port {
-        let p = cloud::ports::Port { folder: folder.clone(), port, guest_port: req.guest_port };
+        let p = cloud::ports::Port { folder: folder.clone(), port, guest_port: req.guest_port, kind: "http".into() };
         cloud::ports::forward_live(&cloud::vm(&state, env.id), std::slice::from_ref(&p)).await;
         // (HTTPS on 443, plain HTTP elsewhere)
-        cloud::ports::publish(&state, port, req.guest_port).await;
+        cloud::ports::publish(&state, port, req.guest_port, "http").await;
     }
     audit::log(
         &state,
@@ -265,6 +270,86 @@ pub async fn update_folder(
         "cloud.updated",
         Some(("cloud_env", id.to_string())),
         json!({ "folder": folder, "guestPort": req.guest_port }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortBody {
+    name: String,
+    guest_port: i32,
+    /// `tcp` (databases and the like) or `http` (a web app)
+    kind: String,
+}
+
+/// `POST /api/cloud/envs/{id}/ports`: another port of the server leading into the environment,
+/// forwarded at once when it runs and published on the tailnet.
+pub async fn add_port(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    client: Client,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PortBody>,
+) -> ApiResult<StatusCode> {
+    let (env, o) = visible(&state, &user, id).await?;
+    managed(&o)?;
+    let name = req.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(ApiError::bad("give the port a name of up to 40 characters"));
+    }
+    if !(1..=65535).contains(&req.guest_port) {
+        return Err(ApiError::bad("the port is between 1 and 65535"));
+    }
+    if !matches!(req.kind.as_str(), "tcp" | "http") {
+        return Err(ApiError::bad("kind is tcp or http"));
+    }
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_ports WHERE env_id = $1").bind(id).fetch_one(&state.db).await?;
+    if n >= cloud::ports::MAX_EXTRA {
+        return Err(ApiError::bad(format!("an environment has at most {} more ports", cloud::ports::MAX_EXTRA)));
+    }
+    let (_, p) = cloud::ports::add(&state, id, &name, req.guest_port, &req.kind).await.map_err(ApiError::bad)?;
+    cloud::ports::forward_live(&cloud::vm(&state, env.id), std::slice::from_ref(&p)).await;
+    cloud::ports::publish(&state, p.port, p.guest_port, &p.kind).await;
+    audit::log(
+        &state,
+        Some(&user),
+        Some(&client),
+        "cloud.port_added",
+        Some(("cloud_env", id.to_string())),
+        json!({ "name": name, "port": p.port, "guestPort": p.guest_port, "kind": p.kind }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/cloud/envs/{id}/ports/{port}`: takes one of the environment's other ports away.
+pub async fn delete_port(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    client: Client,
+    Path((id, port_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let (env, o) = visible(&state, &user, id).await?;
+    managed(&o)?;
+    let row: Option<(String, i32, i32, String)> =
+        sqlx::query_as("DELETE FROM cloud_ports WHERE id = $1 AND env_id = $2 RETURNING name, port, guest_port, kind").bind(port_id).bind(id).fetch_optional(&state.db).await?;
+    let (name, port, guest_port, kind) = row.ok_or(ApiError::NotFound("port"))?;
+    let vm = cloud::vm(&state, env.id);
+    if vm.pid().is_some() {
+        if let Err(e) = vm.hostfwd_remove(port as u16).await {
+            tracing::warn!(port, "the forward can't be taken off: {e}");
+        }
+    }
+    cloud::ports::unpublish(&state, port, &kind).await;
+    audit::log(
+        &state,
+        Some(&user),
+        Some(&client),
+        "cloud.port_removed",
+        Some(("cloud_env", id.to_string())),
+        json!({ "name": name, "port": port, "guestPort": guest_port, "kind": kind }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

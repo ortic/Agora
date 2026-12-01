@@ -326,6 +326,34 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - The sidebar asks every 4 s (also in a background tab): those chats get a pulsing dot and a
   highlight, the phone's menu button a dot, the tab's title the count, e.g. "(2) Agora"
 
+### Cloud environments: more ports, for databases and other apps (2026-12-01)
+- `cloud_ports` (migration 0012): name, the server's port (same `AGORA_CLOUD_PORTS` range as the
+  folders'), the port in the VM, and the kind: `tcp` passed on as it is (`tailscale serve
+  --tcp=<port> tcp://127.0.0.1:<port>`, checked by hand on 1.104), or `http` like the folders'.
+  Folders take free ports from the bottom of the range, these from the top
+- Added and removed on the environment's page (`POST/DELETE /api/cloud/envs/{id}/ports`, the
+  owner only, audited): forwarded at once in a running VM (`hostfwd_add`/`hostfwd_remove`), at
+  every start, and restored with the rest at Agora's start; unpublished when the environment is
+  deleted. At most 20 per environment; one per port in the VM
+- The model is told the ports and that services must listen on 0.0.0.0 with users allowed from
+  other hosts (QEMU's forwards arrive on the VM's network card, not on 127.0.0.1)
+
+### Cloud environments: a file manager (2026-12-01)
+- `/cloud/:id/files` (button Files beside Terminal; for whoever may use the terminal, while it
+  runs): folders with breadcrumbs or a typed path, hidden files on request, upload (button or
+  drop, with progress, Replace/Skip when the name is taken), download of files and of folders
+  as `.tar.gz`, new folder, rename/move, delete, text files up to 1 MiB shown and changed, new files
+- `cloud/files.rs` over `Vm::exec` (shell scripts, paths only as arguments): `find -printf` for
+  listings (5,000 entries at most), `dd` for reads in 8 MiB chunks (the runner replies with 24 MiB
+  at most), uploads streamed in 4 MiB chunks into a temporary file next to the target and moved
+  into place at the end (4 GiB at most; the API's 32 MB body limit doesn't apply to a streamed
+  body, tested), folders packed with tar in /tmp and removed after the download
+- Responses with `Content-Disposition` aren't compressed, so downloads keep their length
+- Audited as `cloud.files` (download, upload, folder, move, delete, write); no runner change
+- Verified: `vm_files` (KVM, ignored by default) boots a VM and runs every operation, a 9 MiB
+  upload read back identical; and a TCP port: a server on 0.0.0.0:3306 in the VM reached through
+  `hostfwd_add`, gone after `hostfwd_remove`
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and
