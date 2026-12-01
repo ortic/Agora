@@ -173,6 +173,7 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
     access: feature.access,
     groupIds: new Set(feature.groupIds),
     maxToolCalls: text(c.maxToolCalls, '60'),
+    maxAnswerMinutes: text(c.maxAnswerMinutes, '0'),
     toolTimeoutSecs: text(c.toolTimeoutSecs, '600'),
     subagents: c.subagents !== false,
     maxSubagentToolCalls: text(c.maxSubagentToolCalls, '30'),
@@ -195,12 +196,18 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
     const n = Math.round(Number(s))
     return Number.isFinite(n) && n > 0 ? n : fallback
   }
+  // 0 means no limit
+  const limit = (s: string, fallback: number) => {
+    const n = Math.round(Number(s))
+    return s.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : fallback
+  }
   const save = useMutation({
     mutationFn: () => {
       const config =
         k === 'desktop'
           ? {
-              maxToolCalls: int(f.maxToolCalls, 60),
+              maxToolCalls: limit(f.maxToolCalls, 60),
+              maxAnswerMinutes: limit(f.maxAnswerMinutes, 0),
               toolTimeoutSecs: int(f.toolTimeoutSecs, 600),
               subagents: f.subagents,
               maxSubagentToolCalls: int(f.maxSubagentToolCalls, 30),
@@ -246,7 +253,15 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
           <label className="field">
             <span>Tool calls per answer</span>
             <input className="input" inputMode="numeric" value={f.maxToolCalls} onChange={(e) => set({ maxToolCalls: e.target.value })} />
-            <div className="hint">Work on code takes many steps; web search alone has its own, lower limit.</div>
+            <div className="hint">0: no limit. Work on code takes many steps; web search alone has its own, lower limit.</div>
+          </label>
+          <label className="field">
+            <span>Minutes an answer may work</span>
+            <input className="input" inputMode="numeric" value={f.maxAnswerMinutes} onChange={(e) => set({ maxAnswerMinutes: e.target.value })} />
+            <div className="hint">
+              0: no limit. When the time is up, tool calls are refused and the model sums up; one that doesn't is stopped 15 minutes later.
+              {f.maxToolCalls.trim() !== '' && Number(f.maxToolCalls) === 0 && (Number(f.maxAnswerMinutes) || 0) === 0 && ' With no limit on tool calls either, only the monthly budget stops an answer.'}
+            </div>
           </label>
           <label className="field">
             <span>Seconds a tool may take</span>

@@ -408,6 +408,17 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - `finish` stores calls still running or asking as `stopped` (shown as such), and an answer
   stopped because the server shuts down as an error saying so, like `recover` does
 
+### Long unattended answers (2026-12-01)
+- A model asked to work for 10 hours refused: tool calls per answer were capped (desktop policy,
+  default 60, at most 500 in code), and it didn't know its limits
+- Desktop policy: tool calls per answer 0 = no limit (cap removed); new `maxAnswerMinutes`
+  (0 = no limit, the default). Past it, tool calls return `TIME_UP` and the model sums up; one
+  that doesn't is stopped 15 minutes later (`WRAP_UP`), stored as an error saying so
+- The model is told its limits in the system prompt (desktop and cloud sessions), and to keep
+  going rather than ask whether to continue
+- The monthly budget is checked before each tool call, not only when the answer starts
+- Not covered: no automatic follow-up answer when one ends; a restart still cuts an answer off
+
 ### Chat: /continue (2026-12-02)
 - `/continue 5h` (or `60m`, `1.5h`, up to 48h; `off`): until then "continue" is sent whenever an
   answer of the chat ends, so long work goes on unattended. Stored as `settings.continueUntil`

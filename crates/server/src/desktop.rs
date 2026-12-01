@@ -39,8 +39,10 @@ const MAX_MEMORY_CHARS: usize = 8_000;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralConfig {
-    /// Tool calls per answer when the desktop's tools are in use.
+    /// Tool calls per answer when the desktop's tools are in use (0: no limit).
     pub max_tool_calls: u32,
+    /// Minutes one answer may work before it is asked to wrap up (0: no limit).
+    pub max_answer_minutes: u32,
     /// Seconds a tool may take on the person's computer.
     pub tool_timeout_secs: u64,
     /// May a model hand parts of the work to sub-agents (the `task` tool)?
@@ -64,7 +66,7 @@ pub struct SlashCommand {
 
 impl Default for GeneralConfig {
     fn default() -> Self {
-        GeneralConfig { max_tool_calls: 60, tool_timeout_secs: 600, subagents: true, max_subagent_tool_calls: 30, commands: vec![], file_commands: true }
+        GeneralConfig { max_tool_calls: 60, max_answer_minutes: 0, tool_timeout_secs: 600, subagents: true, max_subagent_tool_calls: 30, commands: vec![], file_commands: true }
     }
 }
 

@@ -255,7 +255,7 @@ Under *Administration → Desktop*:
 
 | Setting | What it decides |
 |---|---|
-| **Agora Desktop** | who may sign in with the app at all (nobody by default); tool calls per answer, seconds a tool may take |
+| **Agora Desktop** | who may sign in with the app at all (nobody by default); tool calls per answer and minutes an answer may work (0: no limit), seconds a tool may take |
 | **Code in dev containers** | who gets file and command tools; the container images projects may use, the default image, network access of containers, whether the person confirms commands and file changes |
 | **Browser** | who gets the browser tools; allowed and blocked sites; whether the person confirms clicks and typing |
 | **Local connectors** | MCP servers the app may start (`command`, arguments, environment) or reach (URL) on the computer; which of their tools models get; for whom |

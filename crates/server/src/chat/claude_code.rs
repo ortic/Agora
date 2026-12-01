@@ -135,6 +135,8 @@ pub struct McpRun {
     tools: Vec<ToolDef>,
     /// tool calls left for this answer
     budget: Mutex<usize>,
+    /// when the answer's time is up
+    deadline: Option<Instant>,
     agent_req: llm::Request,
     spent: Mutex<(llm::Usage, f64)>,
     media: Mutex<HashMap<usize, Vec<llm::Media>>>,
@@ -207,6 +209,7 @@ async fn call_tool(run: &McpRun, params: &Value) -> Value {
         cancel: &run.cancel,
         media: &run.media,
         spent: &run.spent,
+        deadline: run.deadline,
     };
     let (content, is_error) = run_tool(&run.job, &run.hub, &call, &tooling, None).await;
     let mut blocks = vec![json!({ "type": "text", "text": if content.is_empty() { "(no output)" } else { content.as_str() } })];
@@ -296,11 +299,7 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         let local: Vec<_> = d.tools.iter().filter(|t| !tools.iter().any(|x| x.name == t.def.name)).map(|t| t.def.clone()).collect();
         tools.extend(local);
     }
-    let max_calls = match desktop {
-        Some(d) => d.policy.general.max_tool_calls.clamp(1, 500),
-        None if !mcp.is_empty() => ws.max_tool_calls.max(MCP_MIN_TOOL_CALLS),
-        None => ws.max_tool_calls.max(1),
-    } as usize;
+    let limits = super::limits(&job, !mcp.is_empty());
     let subagents = desktop.is_some_and(|d| d.policy.general.subagents);
     let tool_secs = desktop.map_or(600, |d| d.policy.general.tool_timeout_secs.clamp(10, 86_400));
     // a call of an MCP server may wait for the person's confirmation, then run
@@ -377,7 +376,8 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         mcp,
         search_key,
         tools,
-        budget: Mutex::new(max_calls),
+        budget: Mutex::new(limits.calls),
+        deadline: limits.time.map(|t| started + t),
         agent_req: llm::Request::default(),
         spent: Mutex::new((llm::Usage::default(), 0.0)),
         media: Mutex::new(HashMap::new()),

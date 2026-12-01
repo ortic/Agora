@@ -34,6 +34,8 @@ pub struct Live {
 pub struct Hub {
     state: Mutex<HubState>,
     tx: broadcast::Sender<Arc<(u64, Value)>>,
+    /// the answer was stopped because it ran past its time limit
+    timed_out: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -45,7 +47,7 @@ struct HubState {
 
 impl Default for Hub {
     fn default() -> Self {
-        Hub { state: Mutex::new(HubState::default()), tx: broadcast::channel(4096).0 }
+        Hub { state: Mutex::new(HubState::default()), tx: broadcast::channel(4096).0, timed_out: Default::default() }
     }
 }
 
@@ -166,6 +168,20 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
     job.state.live.insert(job.assistant_msg, Live { cancel: cancel.clone(), user_id: job.user.id, hub: hub.clone() });
     let (snap, seq, rx) = hub.subscribe();
     let h = hub.clone();
+    // past its time limit, an answer is asked to wrap up; one that doesn't is stopped
+    let finished = CancellationToken::new();
+    if let Some(limit) = time_limit(&job) {
+        let (hub, cancel, finished) = (hub.clone(), cancel.clone(), finished.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = finished.cancelled() => {}
+                _ = tokio::time::sleep(limit + WRAP_UP) => {
+                    hub.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                    cancel.cancel();
+                }
+            }
+        });
+    }
     tokio::spawn(async move {
         let state = job.state.clone();
         let id = job.assistant_msg;
@@ -175,6 +191,7 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
             c.prepare(&state, |ev| h.publish(ev), &cancel).await;
         }
         run(job, h.clone(), cancel).await;
+        finished.cancel();
         h.publish(json!({ "type": "end" }));
         state.live.remove(&id);
         // `/continue`: "continue" follows a little later
@@ -191,6 +208,69 @@ const TASK: &str = "task";
 /// its own, often lower limit).
 const MCP_MIN_TOOL_CALLS: u32 = 20;
 const LIMIT_REACHED: &str = "Tool call limit reached for this answer. Answer with the information you already have.";
+const TIME_UP: &str = "The time for this answer is up: no more tool calls will run. Finish now: say what you did, what is left, and \
+    how to go on (the user can ask you to continue in a new message).";
+/// After its time is up, an answer has this long to wrap up before it is stopped.
+const WRAP_UP: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// How far one answer may go.
+pub(super) struct Limits {
+    /// tool calls (`usize::MAX`: no limit)
+    pub calls: usize,
+    /// how long it may work (`None`: no limit)
+    pub time: Option<std::time::Duration>,
+}
+
+/// The tools of the person's computer or cloud environment, when this answer may use them.
+fn session(job: &Job) -> Option<&crate::desktop::Session> {
+    job.desktop.as_ref().filter(|_| job.model.cap("tools"))
+}
+
+fn time_limit(job: &Job) -> Option<std::time::Duration> {
+    let minutes = session(job)?.policy.general.max_answer_minutes;
+    (minutes > 0).then(|| std::time::Duration::from_secs(u64::from(minutes) * 60))
+}
+
+/// The limits of an answer: the desktop policy's when its tools are in use, else web search's.
+pub(super) fn limits(job: &Job, mcp: bool) -> Limits {
+    let ws = &job.settings.web_search;
+    let calls = match session(job) {
+        Some(d) if d.policy.general.max_tool_calls == 0 => usize::MAX,
+        Some(d) => d.policy.general.max_tool_calls as usize,
+        None if mcp => ws.max_tool_calls.max(MCP_MIN_TOOL_CALLS) as usize,
+        None => ws.max_tool_calls.max(1) as usize,
+    };
+    Limits { calls, time: time_limit(job) }
+}
+
+/// Tells the model how far it may go, when that's set by the desktop policy (long work).
+fn limits_note(job: &Job, mcp: bool) -> String {
+    if session(job).is_none() {
+        return String::new();
+    }
+    let l = limits(job, mcp);
+    let calls = if l.calls == usize::MAX { "no limit on tool calls".to_string() } else { format!("up to {} tool calls", l.calls) };
+    let time = match l.time.map(|t| t.as_secs() / 60) {
+        None => "no time limit".to_string(),
+        Some(m) if m % 60 == 0 => format!("up to {} hours", m / 60),
+        Some(m) => format!("up to {m} minutes"),
+    };
+    format!(
+        " This answer may take {calls} and {time}, so long work can run unattended in one answer: keep going until the task is done \
+         rather than stopping to ask whether to continue. When a limit is reached, further tool calls are refused: then finish by saying \
+         what was done, what is left and how to go on."
+    )
+}
+
+/// Refuses a tool call when the person's monthly budget ran out during the answer.
+async fn over_budget(job: &Job) -> Option<String> {
+    let b = crate::usage::budget(&job.state, job.user.id, &job.settings).await.ok()?;
+    let limit = b.limit.filter(|l| b.spent >= *l)?;
+    Some(format!(
+        "The user's monthly budget of ${limit:.2} is used up (${:.2} spent): no more tool calls will run. Finish now: say what you did and what is left.",
+        b.spent
+    ))
+}
 
 const AGENT_NOTE: &str = "You are a sub-agent: another instance of the assistant gave you the task below and sees nothing of what you do except your \
     final message. Do the task with your tools, then report: what you found or changed, with file paths and the facts that matter, and what remains \
@@ -241,6 +321,8 @@ struct Tooling<'a> {
     media: &'a Mutex<HashMap<usize, Vec<llm::Media>>>,
     /// usage and cost of model calls made inside tools (sub-agents, summaries)
     spent: &'a Mutex<(llm::Usage, f64)>,
+    /// when the answer's time is up
+    deadline: Option<Instant>,
 }
 
 impl Tooling<'_> {
@@ -486,8 +568,9 @@ fn system_prompt(job: &Job, tools: bool, sources: &[crate::connectors::Linked], 
             servers.join(", ")
         ));
     }
-    if let Some(d) = job.desktop.as_ref().filter(|_| job.model.cap("tools")) {
+    if let Some(d) = session(job) {
         ctx.push_str(&d.system_note());
+        ctx.push_str(&limits_note(job, !mcp.is_empty()));
     }
     if job.cloud_unavailable {
         ctx.push_str(
@@ -535,11 +618,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         }
     }
     let agent_calls = desktop.map_or(0, |d| d.policy.general.max_subagent_tool_calls.clamp(1, 200)) as usize;
-    let max_calls = match desktop {
-        Some(d) => d.policy.general.max_tool_calls.clamp(1, 500),
-        None if !mcp.is_empty() => ws.max_tool_calls.max(MCP_MIN_TOOL_CALLS),
-        None => ws.max_tool_calls.max(1),
-    } as usize;
+    let max_calls = limits(&job, !mcp.is_empty()).calls;
     let search_key = ws.api_key_enc.as_deref().and_then(base64_decode).and_then(|k| state.secrets.decrypt(&k).ok());
 
     // keep the stored message current while streaming (other tabs, restarts)
@@ -612,6 +691,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         cancel: &cancel,
         media: &media,
         spent: &spent,
+        deadline: limits(&job, !mcp.is_empty()).time.map(|t| started + t),
     };
     // a conversation too long for the model is summarized: before the answer, and again
     // whenever the tool results of this answer fill the context
@@ -645,7 +725,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         };
         hub.publish(json!({ "type": "text", "d": said }));
     }
-    for round in 0..(if summarize_only { 0 } else { max_calls + 4 }) {
+    for round in 0..(if summarize_only { 0 } else { max_calls.saturating_add(4) }) {
         if cancel.is_cancelled() {
             out.status = "stopped";
             break;
@@ -947,6 +1027,12 @@ fn run_agent<'a>(job: &'a Job, hub: &'a Hub, call: &'a ToolCall, t: &'a Tooling<
 async fn run_tool(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, agent: Option<&str>) -> (String, bool) {
     let (search_key, sources, cancel) = (t.search_key, t.sources, t.cancel);
     let ws = &job.settings.web_search;
+    if t.deadline.is_some_and(|d| Instant::now() >= d) {
+        return (TIME_UP.into(), true);
+    }
+    if let Some(over) = over_budget(job).await {
+        return (over, true);
+    }
     let started = Instant::now();
     let ours = call.name == WEB_SEARCH || call.name == FETCH_URL || sources.iter().any(|s| s.tool == call.name);
     if !ours && let Some(tool) = t.mcp.iter().find(|m| m.def.name == call.name) {
@@ -1255,6 +1341,10 @@ async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
     if out.status == "stopped" && state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
         out.status = "error";
         out.error = Some(INTERRUPTED.into());
+    } else if out.status == "stopped" && hub.timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+        out.status = "error";
+        let minutes = time_limit(job).map_or(0, |t| t.as_secs() / 60);
+        out.error = Some(format!("The answer ran past its time limit ({minutes} minutes) and didn't wrap up, so it was stopped."));
     }
     let (mut content, mut parts) = hub.snapshot();
     // a call cut off with the answer (its end never came) isn't shown as still running
