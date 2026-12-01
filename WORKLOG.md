@@ -393,6 +393,15 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Verified in Chromium against a throwaway Postgres (DOM, not visually): each grouping, folding,
   filter + search, mark all read
 
+### Claude Code models: images and PDFs (2026-12-01)
+- Claude Code models were created without `vision`, so attachments were refused. `claude -p
+  --input-format stream-json` takes image and document blocks as the API does (checked with a
+  PNG and a PDF), and the message already goes to it as blocks: only the capability was missing
+- Default capabilities for `claude_code` models match Anthropic's; the manual model form ticks
+  Images for Claude and Claude Code; migration 0014 turns `vision` on for existing ones
+- Not covered: a session started over (the old one gone) gets earlier messages as text only, so
+  their files are left out; PDFs returned by tools still aren't passed to Claude Code
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

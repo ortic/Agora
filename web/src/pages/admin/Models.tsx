@@ -62,7 +62,7 @@ export function ModelsAdmin() {
   const models = useQuery({ queryKey: ['admin-models'], queryFn: () => api.get<AdminModel[]>('/admin/models') })
   const [editProvider, setEditProvider] = useState<Provider | 'new' | null>(null)
   const [discover, setDiscover] = useState<Provider | null>(null)
-  const [editModel, setEditModel] = useState<AdminModel | { providerId: string } | null>(null)
+  const [editModel, setEditModel] = useState<AdminModel | { providerId: string; providerKind: string } | null>(null)
   return (
     <>
       <div className="row">
@@ -150,8 +150,8 @@ export function ModelsAdmin() {
         </table>
       </div>
       {editProvider && <ProviderDialog provider={editProvider === 'new' ? null : editProvider} onClose={() => setEditProvider(null)} />}
-      {discover && <DiscoverDialog provider={discover} onClose={() => setDiscover(null)} onManual={() => { setEditModel({ providerId: discover.id }); setDiscover(null) }} />}
-      {editModel && <ModelDialog model={'id' in editModel ? editModel : null} providerId={editModel.providerId} onClose={() => setEditModel(null)} />}
+      {discover && <DiscoverDialog provider={discover} onClose={() => setDiscover(null)} onManual={() => { setEditModel({ providerId: discover.id, providerKind: discover.kind }); setDiscover(null) }} />}
+      {editModel && <ModelDialog model={'id' in editModel ? editModel : null} providerId={editModel.providerId} providerKind={editModel.providerKind} onClose={() => setEditModel(null)} />}
     </>
   )
 }
@@ -306,7 +306,7 @@ function DiscoverDialog({ provider, onClose, onManual }: { provider: Provider; o
   )
 }
 
-function ModelDialog({ model, providerId, onClose }: { model: AdminModel | null; providerId: string; onClose: () => void }) {
+function ModelDialog({ model, providerId, providerKind, onClose }: { model: AdminModel | null; providerId: string; providerKind: string; onClose: () => void }) {
   const qc = useQueryClient()
   const groups = useQuery({ queryKey: ['admin-groups'], queryFn: () => api.get<Group[]>('/admin/groups') })
   const [f, setF] = useState({
@@ -320,7 +320,8 @@ function ModelDialog({ model, providerId, onClose }: { model: AdminModel | null;
     cacheWritePrice: String(model?.cacheWritePrice ?? ''),
     contextWindow: model?.contextWindow != null ? String(model.contextWindow) : '',
     maxOutputTokens: model?.maxOutputTokens != null ? String(model.maxOutputTokens) : '',
-    vision: model?.capabilities.vision ?? false,
+    // Claude, also through Claude Code, reads images and PDFs
+    vision: model?.capabilities.vision ?? providerKind !== 'openai',
     tools: model?.capabilities.tools ?? true,
     reasoning: model?.capabilities.reasoning ?? false,
     effort: model?.params.effort ?? '',

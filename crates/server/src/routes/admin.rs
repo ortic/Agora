@@ -495,7 +495,8 @@ pub async fn create_model(State(state): State<AppState>, AdminUser(admin): Admin
     let input = req.input_price.or(preset.map(|p| p.input)).unwrap_or(0.0);
     let search_price = req.search_price.unwrap_or(if kind == "anthropic" { crate::llm::presets::CLAUDE_SEARCH_PRICE } else { 0.0 });
     let caps = req.capabilities.clone().filter(Value::is_object).unwrap_or_else(|| {
-        if kind == "anthropic" {
+        // Claude Code reads images and PDFs as the API does (they go to it as content blocks)
+        if kind == "anthropic" || kind == "claude_code" {
             json!({ "vision": true, "tools": true, "reasoning": crate::llm::presets::claude_thinks(model) })
         } else {
             json!({ "tools": true })

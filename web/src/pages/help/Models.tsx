@@ -139,6 +139,7 @@ export function Models({ admin }: { admin: boolean }) {
         <h3>How it behaves</h3>
         <ul>
           <li>Claude Code gets none of its own tools for files, commands or the web, so nothing runs on the server. It gets Agora's tools instead: web search, your knowledge sources, and the tools on a person's computer through Agora Desktop. Grants, confirmations and the record of every call are the same as with other models.</li>
+          <li>Images and PDFs attached to a message are passed to Claude Code as they are, the same as with the Anthropic API.</li>
           <li>The server account's own Claude Code settings, hooks and commands are not used.</li>
           <li>A chat continues the Claude Code session of its previous answer. Sessions are kept by Claude Code in the home folder of the server's account.</li>
           <li>Without prices on the model, the cost Claude Code reports is shown and counts toward budgets. On a subscription that figure is computed, not billed.</li>
