@@ -354,6 +354,21 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   upload read back identical; and a TCP port: a server on 0.0.0.0:3306 in the VM reached through
   `hostfwd_add`, gone after `hostfwd_remove`
 
+### Chat: commands, a queue, and the cloud environment in the header (2026-12-01)
+- Commands in the message box (`/` lists them; arrows, Tab, Enter; values offered for
+  /model, /effort, /project): /clear and /new (a new chat in the same project, taking over model
+  and switches), /model, /effort, /server, /web, /project, /rename, /retry, /copy, /export
+  (Markdown), /stop, /instructions. They run in the browser; a line under the box says what they
+  did. `/etc/hosts …` (no command word) is a message; an unknown `/word` is an error, kept in the box
+- Messages typed while an answer is written are queued above the box (× removes one) and sent
+  as one message when it is done; after Stop they wait (Send now). No second message goes out
+  between sending and the answer's start (`starting`)
+- Header: a Cloud menu left of the model (status dot; Start/Stop; Terminal; Files in the chat's
+  folder; the chat's app; the other ports, TCP ones to copy; the environment's page). The
+  project's environment when it has one, otherwise the person's. Folders carry their `projectId`
+- Checked in a headless browser with mocked API data (menu, completion, unknown command, queue,
+  the menu at 390 px); the queue going out when a real answer ends isn't exercised there
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

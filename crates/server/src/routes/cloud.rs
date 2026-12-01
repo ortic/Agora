@@ -57,8 +57,8 @@ pub(crate) fn managed(o: &Owner) -> ApiResult<()> {
 async fn env_json(state: &AppState, env: &Env, o: &Owner, cfg: &cloud::CloudConfig, detail: bool) -> Value {
     let vm = cloud::vm(state, env.id);
     let phase = cloud::phase(state, env);
-    let folders: Vec<(String, Option<String>, Option<i32>, i32)> = sqlx::query_as(
-        "SELECT f.folder, p.name, f.port, f.guest_port FROM cloud_folders f LEFT JOIN projects p ON p.id = f.project_id WHERE f.env_id = $1 ORDER BY f.created_at",
+    let folders: Vec<(String, Option<String>, Option<i32>, i32, Option<Uuid>)> = sqlx::query_as(
+        "SELECT f.folder, p.name, f.port, f.guest_port, f.project_id FROM cloud_folders f LEFT JOIN projects p ON p.id = f.project_id WHERE f.env_id = $1 ORDER BY f.created_at",
     )
             .bind(env.id)
             .fetch_all(&state.db)
@@ -73,8 +73,8 @@ async fn env_json(state: &AppState, env: &Env, o: &Owner, cfg: &cloud::CloudConf
         "stoppedAt": env.stopped_at, "noticeAt": env.notice_at,
         "deleteAt": env.notice_at.filter(|_| cfg.delete_after_days > 0).map(|t| t + chrono::Duration::days(cfg.delete_after_days as i64)),
         "lastError": env.last_error,
-        "folders": folders.iter().map(|(f, p, port, guest)| json!({
-            "name": f, "path": format!("{}/{f}", cloud::seed::PROJECTS), "project": p, "chats": f == cloud::CHATS_FOLDER && p.is_none(),
+        "folders": folders.iter().map(|(f, p, port, guest, project_id)| json!({
+            "name": f, "path": format!("{}/{f}", cloud::seed::PROJECTS), "project": p, "projectId": project_id, "chats": f == cloud::CHATS_FOLDER && p.is_none(),
             "port": port, "guestPort": guest, "address": port.map(|n| cloud::ports::address(&state.config, n)),
         })).collect::<Vec<_>>(),
         "ports": cloud::ports::extra_with_ids(state, env.id).await.iter().map(|(id, p)| json!({

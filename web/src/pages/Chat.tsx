@@ -33,6 +33,7 @@ import {
 } from 'lucide-react'
 import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type ToolPart, type AttachmentIn, type CloudInfo } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
+import { CloudMenu } from '../components/CloudMenu'
 import { dictationProblem, getSpeechPrefs, read, stopReading, useDictation, useReading, type SpeechMode } from '../speech'
 
 interface ChatData {
@@ -55,6 +56,51 @@ function readFile(f: File): Promise<AttachmentIn> {
     r.onload = () => resolve({ name: f.name, mediaType: f.type, size: f.size, data: String(r.result).split(',')[1] ?? '' })
     r.readAsDataURL(f)
   })
+}
+
+/** A command typed in the message box (`/clear`, `/model opus`): runs here instead of being sent. */
+export interface Command {
+  name: string
+  /** what may follow it, e.g. `<name>` */
+  hint?: string
+  description: string
+  /** values offered after the name */
+  options?: { value: string; label: string; sub?: string }[]
+  run: (arg: string) => CommandResult | Promise<CommandResult>
+}
+export type CommandResult = { ok?: string; error?: string } | void
+
+/** A message typed while an answer was being written: sent when it is done. */
+interface Queued {
+  text: string
+  files: AttachmentIn[]
+}
+
+/** Settings a chat started with `/clear` takes over from the one it was typed in. */
+interface Carry {
+  modelId: string | null
+  webSearch: boolean
+  knowledge: boolean | null
+  mcp: boolean | null
+  cloud: boolean
+  effort: string | null
+}
+
+const onOff = (arg: string, now: boolean): boolean | null => {
+  const a = arg.trim().toLowerCase()
+  if (!a) return !now
+  if (['on', 'yes', '1', 'true'].includes(a)) return true
+  if (['off', 'no', '0', 'false'].includes(a)) return false
+  return null
+}
+
+function download(name: string, text: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 const fileSize = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1000)} kB`)
@@ -97,6 +143,18 @@ export function ChatPage({ me }: { me: Me }) {
   const [streamingId, setStreamingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  // what a command did (shown under the message box for a moment)
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null)
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), notice.error ? 6000 : 3500)
+    return () => clearTimeout(t)
+  }, [notice])
+  // messages typed while an answer is written; held after the person stopped the answer
+  const [queued, setQueued] = useState<Queued[]>([])
+  const [held, setHeld] = useState(false)
+  // between sending and the answer's start (no second message may go out meanwhile)
+  const [starting, setStarting] = useState(false)
   // the project: of the chat, or the one a new chat is started in (`/?project=…`)
   const [search, setSearch] = useSearchParams()
   const [chatProject, setChatProject] = useState<string | null>(null)
@@ -140,6 +198,19 @@ export function ChatPage({ me }: { me: Me }) {
     setChatProject(c.projectId)
     for (const live of data.data.live) follow(live)
   }, [data.data]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a chat started with /clear takes over the settings of the one it was typed in
+  useEffect(() => {
+    const carry = (location.state as { carry?: Carry } | null)?.carry
+    if (id || !carry) return
+    setModelId(carry.modelId)
+    setWebSearch(carry.webSearch)
+    setKnowledge(carry.knowledge)
+    setMcpOn(carry.mcp)
+    setCloudOn(carry.cloud)
+    setEffort(carry.effort)
+    navigate(location.pathname + location.search, { replace: true, state: null })
+  }, [location.state]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const modelList = models.data ?? []
   const model = modelList.find((m) => m.id === modelId) ?? modelList.find((m) => m.id === me.defaultModelId) ?? modelList[0]
@@ -207,13 +278,18 @@ export function ChatPage({ me }: { me: Me }) {
   async function run(path: string, body: unknown | undefined, knownId?: string) {
     const target = { current: knownId ?? null }
     if (knownId) setStreamingId(knownId)
+    else setStarting(true)
     setError(null)
     try {
-      await streamEvents(path, body, (ev) => applyEvent(ev, target))
+      await streamEvents(path, body, (ev) => {
+        if (ev.type === 'start') setStarting(false)
+        applyEvent(ev, target)
+      })
     } catch (e) {
       setError(e instanceof ApiError ? e.message : `The connection broke off: ${e instanceof Error ? e.message : e}`)
     } finally {
       setStreamingId(null)
+      setStarting(false)
     }
   }
 
@@ -255,7 +331,10 @@ export function ChatPage({ me }: { me: Me }) {
   }
 
   function stop() {
-    if (streamingId) api.post(`/messages/${streamingId}/stop`).catch(() => {})
+    // what was queued waits until the person sends it
+    if (queued.length) setHeld(true)
+    const live = streamingId ?? (lastAssistant?.status === 'streaming' ? lastAssistant.id : null)
+    if (live) api.post(`/messages/${live}/stop`).catch(() => {})
   }
 
   // the branch being shown: root → leaf
@@ -299,8 +378,172 @@ export function ChatPage({ me }: { me: Me }) {
   }, [path])
 
   const lastAssistant = [...path].reverse().find((m) => m.role === 'assistant')
-  const busy = !!streamingId || lastAssistant?.status === 'streaming'
+  const busy = !!streamingId || starting || lastAssistant?.status === 'streaming'
   const lastId = path[path.length - 1]?.id ?? null
+
+  // a new chat starts with an empty queue
+  useEffect(() => {
+    setQueued([])
+    setHeld(false)
+  }, [id])
+  // what was queued goes out (as one message) when the answer is done
+  const sendQueued = (more?: Queued) => {
+    const all = more ? [...queued, more] : queued
+    if (!all.length) return
+    setQueued([])
+    setHeld(false)
+    stick.current = true
+    send(all.map((q) => q.text).filter((t) => t.trim()).join('\n\n'), lastId, all.flatMap((q) => q.files))
+  }
+  useEffect(() => {
+    if (!busy && !held && queued.length && id) sendQueued()
+  }, [busy, held, queued, id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const newChat = () => {
+    const carry: Carry = { modelId: model?.id ?? null, webSearch, knowledge, mcp: mcpOn, cloud: cloudOn, effort }
+    navigate(projectId ? `/?project=${projectId}` : '/', { state: { carry } })
+  }
+  const findModel = (q: string) => {
+    const s = q.trim().toLowerCase()
+    return modelList.find((m) => m.name.toLowerCase() === s || m.model.toLowerCase() === s) ?? modelList.find((m) => m.name.toLowerCase().includes(s) || m.model.toLowerCase().includes(s))
+  }
+  const commands: Command[] = [
+    { name: 'clear', description: 'Start a new chat (same project, model and settings)', run: () => newChat() },
+    { name: 'new', description: 'The same as /clear', run: () => newChat() },
+    {
+      name: 'model',
+      hint: '<name>',
+      description: `Switch the model (now ${model?.name ?? 'none'})`,
+      options: modelList.map((m) => ({ value: m.name, label: m.name, sub: m.description || m.provider })),
+      run: (arg) => {
+        if (!arg.trim()) return { error: `Give a model: ${modelList.map((m) => m.name).join(', ')}` }
+        const m = findModel(arg)
+        if (!m) return { error: `No model matches "${arg.trim()}"` }
+        setModelId(m.id)
+        if (id) api.patch(`/chats/${id}`, { modelId: m.id }).catch(() => {})
+        return { ok: `Model: ${m.name}` }
+      },
+    },
+    ...(effortShown
+      ? [{
+          name: 'effort',
+          hint: '<level>',
+          description: `How hard the model thinks (now ${effort ?? 'default'})`,
+          options: ['default', ...EFFORTS].map((e) => ({ value: e, label: e })),
+          run: (arg: string) => {
+            const e = arg.trim().toLowerCase()
+            if (e !== 'default' && !EFFORTS.includes(e)) return { error: `Effort is one of: default, ${EFFORTS.join(', ')}` }
+            setEffort(e === 'default' ? null : e)
+            return { ok: `Effort: ${e}` }
+          },
+        }]
+      : []),
+    ...(cloudAvailable
+      ? [{
+          name: 'server',
+          hint: '[on|off]',
+          description: 'Work in your cloud environment (Server)',
+          options: [{ value: 'on', label: 'on' }, { value: 'off', label: 'off' }],
+          run: (arg: string) => {
+            const b = onOff(arg, cloudOn)
+            if (b === null) return { error: 'on or off' }
+            if (b && !model?.tools) return { error: `${model?.name ?? 'This model'} can't use tools` }
+            setCloudOn(b)
+            return { ok: `Server ${b ? 'on' : 'off'}` }
+          },
+        }]
+      : []),
+    {
+      name: 'web',
+      hint: '[on|off]',
+      description: 'Let the model search the web',
+      options: [{ value: 'on', label: 'on' }, { value: 'off', label: 'off' }],
+      run: (arg) => {
+        const b = onOff(arg, webSearch)
+        if (b === null) return { error: 'on or off' }
+        if (b && !model?.webSearch) return { error: `${model?.name ?? 'This model'} can't search the web` }
+        setWebSearch(b)
+        return { ok: `Web search ${b ? 'on' : 'off'}` }
+      },
+    },
+    {
+      name: 'project',
+      hint: '<name|none>',
+      description: id ? 'Move this chat to a project' : 'Start the chat in a project',
+      options: [{ value: 'none', label: 'none', sub: 'no project' }, ...(projects.data ?? []).map((p) => ({ value: p.name, label: p.name }))],
+      run: (arg) => {
+        const q = arg.trim().toLowerCase()
+        if (!q) return { error: 'Give a project, or none' }
+        if (q === 'none') {
+          pickProject(null)
+          return { ok: 'No project' }
+        }
+        const list = projects.data ?? []
+        const p = list.find((x) => x.name.toLowerCase() === q) ?? list.find((x) => x.name.toLowerCase().includes(q))
+        if (!p) return { error: `No project matches "${arg.trim()}"` }
+        pickProject(p.id)
+        return { ok: `Project: ${p.name}` }
+      },
+    },
+    ...(id
+      ? [
+          {
+            name: 'rename',
+            hint: '<title>',
+            description: 'Give the chat a title',
+            run: async (arg: string) => {
+              const t = arg.trim()
+              if (!t) return { error: 'Give a title' }
+              await api.patch(`/chats/${id}`, { title: t })
+              setTitle(t)
+              qc.invalidateQueries({ queryKey: ['chats'] })
+              return { ok: 'Renamed' }
+            },
+          },
+          {
+            name: 'retry',
+            description: 'Write the last answer again',
+            run: () => {
+              if (busy) return { error: 'Wait for the answer, or stop it first' }
+              const last = path[path.length - 1]
+              if (!last || last.role !== 'assistant') return { error: 'There is no answer to write again' }
+              stick.current = true
+              regenerate(last)
+            },
+          },
+          {
+            name: 'copy',
+            description: 'Copy the last answer',
+            run: async () => {
+              const last = [...path].reverse().find((m) => m.role === 'assistant' && m.content)
+              if (!last) return { error: 'There is no answer yet' }
+              await navigator.clipboard.writeText(last.content)
+              return { ok: 'Copied the last answer' }
+            },
+          },
+          {
+            name: 'export',
+            description: 'Download the chat as Markdown',
+            run: () => {
+              const md = [`# ${title}`, ...path.map((m) => `## ${m.role === 'user' ? 'You' : m.modelName ?? 'Assistant'}\n\n${m.content}`)].join('\n\n')
+              download(`${title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'chat'}.md`, md + '\n', 'text/markdown')
+              return { ok: 'Downloaded' }
+            },
+          },
+        ]
+      : []),
+    { name: 'stop', description: 'Stop the answer being written', run: () => (busy ? stop() : { error: 'Nothing is being written' }) },
+    ...(me.allowUserSystemPrompt ? [{ name: 'instructions', description: "The chat's own instructions", run: () => setShowSettings(true) }] : []),
+  ]
+  const runCommand = async (c: Command, arg: string) => {
+    try {
+      const r = await c.run(arg)
+      if (r?.error) setNotice({ text: r.error, error: true })
+      else if (r?.ok) setNotice({ text: r.ok })
+    } catch (e) {
+      setNotice({ text: e instanceof Error ? e.message : String(e), error: true })
+    }
+  }
 
   if (id && data.isError) {
     return <div className="empty-state"><div className="inner"><h1>Chat not found</h1><p className="muted">It may have been deleted.</p></div></div>
@@ -311,6 +554,7 @@ export function ChatPage({ me }: { me: Me }) {
       <header className="chat-header">
         <ProjectMenu projects={projects.data ?? []} current={projectId} currentName={projectName} onPick={pickProject} />
         <div className="grow chat-title" title={title}>{id ? title : ''}</div>
+        <CloudMenu projectId={projectId} />
         <ModelPicker models={modelList} value={model} align="right" onChange={(m) => {
           setModelId(m.id)
           if (id) api.patch(`/chats/${id}`, { modelId: m.id }).catch(() => {})
@@ -347,6 +591,9 @@ export function ChatPage({ me }: { me: Me }) {
               onSend={(t, f) => send(t, null, f)}
               onStop={stop}
               autoFocus
+              commands={commands}
+              onCommand={runCommand}
+              notice={notice}
             />
             {modelList.length === 0 && models.isSuccess && (
               <div className="banner" style={{ marginTop: 16 }}>No models are available to you yet. An administrator connects them under Administration → Models.</div>
@@ -418,10 +665,19 @@ export function ChatPage({ me }: { me: Me }) {
               effortShown={!!effortShown}
               busy={busy}
               onSend={(t, f) => {
+                if (busy) return setQueued((q) => [...q, { text: t, files: f }])
+                if (queued.length) return sendQueued({ text: t, files: f })
                 stick.current = true
                 send(t, lastId, f)
               }}
               onStop={stop}
+              commands={commands}
+              onCommand={runCommand}
+              notice={notice}
+              queued={queued}
+              held={held}
+              onUnqueue={(i) => setQueued((q) => q.filter((_, j) => j !== i))}
+              onSendQueued={() => sendQueued()}
             />
           </div>
         </>
@@ -509,6 +765,14 @@ function Composer(props: {
   onSend: (text: string, files: AttachmentIn[]) => void
   onStop: () => void
   autoFocus?: boolean
+  commands: Command[]
+  onCommand: (c: Command, arg: string) => void
+  notice: { text: string; error?: boolean } | null
+  /** messages waiting for the answer to end; held: it was stopped, they wait for the person */
+  queued?: Queued[]
+  held?: boolean
+  onUnqueue?: (i: number) => void
+  onSendQueued?: () => void
 }) {
   const [text, setText] = useState('')
   const [files, setFiles] = useState<AttachmentIn[]>([])
@@ -534,8 +798,45 @@ function Composer(props: {
     el.style.height = `${Math.min(el.scrollHeight, 260)}px`
   }, [text])
   const canSearch = !!props.model?.webSearch
+
+  // commands: `/name` (and what follows it) on a line of its own
+  const [sel, setSel] = useState(0)
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const typed = /^\/([\w-]*)(?: (.*))?$/.exec(text)
+  const cmdName = typed?.[1]?.toLowerCase() ?? ''
+  const exact = typed ? props.commands.find((c) => c.name === cmdName) : undefined
+  const suggestions: { key: string; label: string; hint?: string; sub?: string; complete: string; run?: () => void }[] = !typed || dismissed === text
+    ? []
+    : typed[2] === undefined
+      ? props.commands
+          .filter((c) => c.name.startsWith(cmdName))
+          .map((c) => ({
+            key: c.name,
+            label: `/${c.name}`,
+            hint: c.hint,
+            sub: c.description,
+            complete: c.hint ? `/${c.name} ` : `/${c.name}`,
+            run: c.hint && !c.hint.startsWith('[') ? undefined : () => runCommand(c, ''),
+          }))
+      : (exact?.options ?? [])
+          .filter((o) => o.label.toLowerCase().includes(typed[2]!.trim().toLowerCase()))
+          .map((o) => ({ key: o.value, label: o.label, sub: o.sub, complete: `/${exact!.name} ${o.value}`, run: () => runCommand(exact!, o.value) }))
+  const pick = Math.min(sel, Math.max(0, suggestions.length - 1))
+  function runCommand(c: Command, arg: string) {
+    props.onCommand(c, arg)
+    setText('')
+  }
   function submit() {
-    if ((!text.trim() && files.length === 0) || props.busy) return
+    if (!text.trim() && files.length === 0) return
+    // a command runs here; something like `/etc/hosts …` is a message
+    if (typed && !text.includes('\n')) {
+      if (exact) return runCommand(exact, typed[2] ?? '')
+      if (cmdName) {
+        setDismissed(null)
+        return props.onCommand({ name: cmdName, description: '', run: () => ({ error: `There is no command /${cmdName}: type / to see them` }) }, '')
+      }
+    }
+    if (!props.model) return
     props.onSend(text, files)
     setText('')
     setFiles([])
@@ -555,6 +856,24 @@ function Composer(props: {
   const micProblem = speech === 'off' ? null : dictationProblem(speech)
   return (
     <div>
+      {!!props.queued?.length && (
+        <div className="queued" aria-label="Queued messages">
+          {props.queued.map((q, i) => (
+            <div key={i} className="queued-item">
+              <span className="grow">{q.text || `${q.files.length} file(s)`}</span>
+              <button className="icon-btn" title="Don't send it" aria-label="Don't send it" onClick={() => props.onUnqueue?.(i)}>
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+          <div className="row" style={{ gap: 8, fontSize: 12.5 }}>
+            <span className="faint grow">
+              {props.held ? 'The answer was stopped: these wait for you.' : props.queued.length === 1 ? 'Sent when the answer is done.' : 'Sent together when the answer is done.'}
+            </span>
+            {props.held && !props.busy && <button className="btn small" onClick={props.onSendQueued}>Send now</button>}
+          </div>
+        </div>
+      )}
       <div
         className="composer"
         onDragOver={(e) => sees && e.preventDefault()}
@@ -564,6 +883,31 @@ function Composer(props: {
           add(e.dataTransfer.files)
         }}
       >
+        {suggestions.length > 0 && (
+          <div className="command-menu" role="listbox" aria-label="Commands">
+            {suggestions.map((s, i) => (
+              <button
+                key={s.key}
+                role="option"
+                aria-selected={i === pick}
+                className={`command-item${i === pick ? ' selected' : ''}`}
+                onMouseEnter={() => setSel(i)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (s.run) s.run()
+                  else {
+                    setText(s.complete)
+                    ta.current?.focus()
+                  }
+                }}
+              >
+                <span className="cmd">{s.label}</span>
+                {s.hint && <span className="faint mono">{s.hint}</span>}
+                {s.sub && <span className="sub">{s.sub}</span>}
+              </button>
+            ))}
+          </div>
+        )}
         {(files.length > 0 || fileError) && (
           <div className="row" style={{ flexWrap: 'wrap', gap: 6, padding: '6px 8px 0' }}>
             {files.map((f, i) => (
@@ -582,9 +926,14 @@ function Composer(props: {
           rows={1}
           value={text}
           autoFocus={props.autoFocus}
-          placeholder={props.model ? `Message ${props.model.name}` : 'Message'}
+          placeholder={props.busy ? 'Queue a message: it is sent when the answer is done' : props.model ? `Message ${props.model.name} (/ for commands)` : 'Message'}
           aria-label="Message"
-          onChange={(e) => setText(e.target.value)}
+          aria-autocomplete="list"
+          aria-expanded={suggestions.length > 0}
+          onChange={(e) => {
+            setText(e.target.value)
+            setSel(0)
+          }}
           onPaste={(e) => {
             const pasted = Array.from(e.clipboardData.files)
             if (sees && pasted.length > 0) {
@@ -593,6 +942,35 @@ function Composer(props: {
             }
           }}
           onKeyDown={(e) => {
+            if (suggestions.length > 0) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSel((pick + (e.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length)
+                return
+              }
+              if (e.key === 'Tab') {
+                e.preventDefault()
+                setText(suggestions[pick]!.complete)
+                setSel(0)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setDismissed(text)
+                return
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                // the highlighted one runs, or is completed when a value has to follow
+                const s = suggestions[pick]!
+                if (s.run) s.run()
+                else {
+                  setText(s.complete)
+                  setSel(0)
+                }
+                return
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               submit()
@@ -731,6 +1109,9 @@ function Composer(props: {
           )}
         </div>
       </div>
+      {props.notice && (
+        <div className={`command-notice${props.notice.error ? ' error' : ''}`} role="status">{props.notice.text}</div>
+      )}
       {props.me.notice && <div className="notice">{props.me.notice}</div>}
     </div>
   )

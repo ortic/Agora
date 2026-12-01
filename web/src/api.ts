@@ -274,6 +274,7 @@ export interface CloudEnv {
     name: string
     path: string
     project: string | null
+    projectId: string | null
     chats: boolean
     /** the folder's app port on the server, and where people open it */
     port: number | null
