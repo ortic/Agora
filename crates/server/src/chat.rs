@@ -1076,7 +1076,7 @@ async fn run_desktop_tool(
                 hub.publish(part("running", "", None));
             }
             let timeout = session.policy.general.tool_timeout_secs.max(c.config.command_timeout_secs + 60);
-            crate::cloud::call(&job.state, job.user.id, c, tool, &uid, input, timeout, cancel, |status| hub.publish(part(status, "", None)), &mut progress)
+            crate::cloud::call(&job.state, job.user.id, job.chat_id, c, tool, &uid, input, timeout, cancel, |status| hub.publish(part(status, "", None)), &mut progress)
                 .await
         }
         None => {
@@ -1132,7 +1132,7 @@ async fn run_mcp_tool(job: &Job, hub: &Hub, tool: &crate::mcp::McpTool, call: &T
     };
     let (out, status) = if tool.approval == "ask" {
         hub.publish(part("asking", "", None));
-        match crate::mcp::ask(state, job.user.id, &uid, t.cancel).await {
+        match crate::mcp::ask(state, job.user.id, job.chat_id, &uid, t.cancel).await {
             Some(true) => {
                 hub.publish(part("running", "", None));
                 crate::mcp::call(state, job.user.id, tool, input, t.cancel).await

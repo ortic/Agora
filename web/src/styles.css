@@ -128,6 +128,14 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
 .chat-item .actions { display: none; }
 .chat-item:hover .actions, .chat-item.active .actions, .chat-item:focus-within .actions { display: flex; }
 .chat-item .actions .icon-btn { width: 26px; height: 26px; }
+/* a call in the chat waits for the person to allow it */
+.waiting-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); flex-shrink: 0; animation: waiting-pulse 1.6s ease-in-out infinite; }
+@keyframes waiting-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--warning) 25%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .waiting-dot { animation: none; } }
+.chat-item.waiting { background: var(--warning-soft); }
+.chat-item.waiting .title { font-weight: 600; margin-left: 4px; }
+.menu-btn { position: relative; }
+.menu-btn .waiting-dot { position: absolute; top: 4px; right: 4px; }
 .chat-item input { flex: 1; height: 26px; border: 1px solid var(--accent); border-radius: 6px; padding: 0 6px; background: var(--bg); }
 .sidebar-foot { border-top: 1px solid var(--border); padding: 8px; display: flex; flex-direction: column; gap: 2px; }
 .nav-link {

@@ -35,6 +35,7 @@ pub fn api() -> Router<AppState> {
         // chats
         .route("/models", get(chats::models))
         .route("/chats", get(chats::list).post(chats::create))
+        .route("/chats/waiting", get(chats::waiting))
         .route("/chats/{id}", get(chats::get).patch(chats::update).delete(chats::delete))
         .route("/chats/{id}/messages", post(chats::send))
         .route("/chats/{id}/regenerate", post(chats::regenerate))

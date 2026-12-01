@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Search, Server, Settings, Shield, Trash2 } from 'lucide-react'
@@ -47,6 +47,18 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   })
   const user = me.user!
   const cloud = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
+  // chats with a call waiting for the person to allow it (also while the tab is in the background)
+  const waitingQuery = useQuery({
+    queryKey: ['chats-waiting'],
+    queryFn: () => api.get<{ chats: string[] }>('/chats/waiting'),
+    refetchInterval: 4000,
+    refetchIntervalInBackground: true,
+  })
+  const waiting = useMemo(() => new Set(waitingQuery.data?.chats ?? []), [waitingQuery.data])
+  useEffect(() => {
+    const base = document.title.replace(/^\(\d+\) /, '')
+    document.title = waiting.size ? `(${waiting.size}) ${base}` : base
+  }, [waiting])
   return (
     <div className={`shell${navOpen ? ' nav-open' : ''}`} onClick={(e) => navOpen && (e.target as HTMLElement).closest('a') && setNavOpen(false)}>
       <aside className="sidebar" aria-label="Chats">
@@ -78,7 +90,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
             <div key={g}>
               <div className="chat-group">{g}</div>
               {items.map((c) => (
-                <ChatItem key={c.id} chat={c} />
+                <ChatItem key={c.id} chat={c} waiting={waiting.has(c.id)} />
               ))}
             </div>
           ))}
@@ -110,8 +122,13 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
       </aside>
       <main className="main">
         <div className="mobile-bar">
-          <button className="icon-btn" aria-label="Open the chat list" onClick={() => setNavOpen(true)}>
+          <button
+            className="icon-btn menu-btn"
+            aria-label={waiting.size ? `Open the chat list (${waiting.size} waiting for you)` : 'Open the chat list'}
+            onClick={() => setNavOpen(true)}
+          >
             <Menu size={18} />
+            {waiting.size > 0 && <span className="waiting-dot" />}
           </button>
           <span style={{ fontWeight: 600 }}>{me.organization}</span>
         </div>
@@ -122,7 +139,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   )
 }
 
-function ChatItem({ chat }: { chat: ChatSummary }) {
+function ChatItem({ chat, waiting }: { chat: ChatSummary; waiting: boolean }) {
   const { id } = useParams()
   const active = location.pathname === `/c/${chat.id}` || id === chat.id
   const [editing, setEditing] = useState(false)
@@ -164,7 +181,13 @@ function ChatItem({ chat }: { chat: ChatSummary }) {
     )
   }
   return (
-    <Link to={`/c/${chat.id}`} className={`chat-item${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined}>
+    <Link
+      to={`/c/${chat.id}`}
+      className={`chat-item${active ? ' active' : ''}${waiting ? ' waiting' : ''}`}
+      aria-current={active ? 'page' : undefined}
+      title={waiting ? 'Waiting for you: the model wants to run something' : undefined}
+    >
+      {waiting && <span className="waiting-dot" aria-label="Waiting for you" />}
       <span className="title">{chat.title}</span>
       {chat.project && <span className="project-tag" title={`In the project ${chat.project}`}>{chat.project}</span>}
       <span className="actions" onClick={(e) => e.preventDefault()}>

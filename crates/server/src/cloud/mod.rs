@@ -700,6 +700,7 @@ pub async fn session(state: &AppState, user: &User, project: Option<&crate::rout
 pub async fn call(
     state: &AppState,
     user: Uuid,
+    chat: Uuid,
     target: &Target,
     tool: &SessionTool,
     call_id: &str,
@@ -726,7 +727,7 @@ pub async fn call(
             status("running");
         } else {
             status("asking");
-            match crate::mcp::ask(state, user, call_id, cancel).await {
+            match crate::mcp::ask(state, user, chat, call_id, cancel).await {
                 Some(true) => status("running"),
                 Some(false) => return failed("denied", "The user declined this action."),
                 None if cancel.is_cancelled() => return failed("error", "Stopped by the user."),

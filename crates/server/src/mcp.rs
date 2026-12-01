@@ -579,14 +579,16 @@ pub async fn call(state: &AppState, user: Uuid, tool: &McpTool, input: &Value, c
 /// A call waiting for the person to allow or decline it.
 pub struct Pending {
     pub user_id: Uuid,
+    /// the chat it was made in (shown in the chat list as waiting for them)
+    pub chat_id: Uuid,
     pub tx: oneshot::Sender<bool>,
 }
 
 /// Asks the person (through the chat) whether a call may run; waits for the answer, the end of
 /// the answer, or the time limit. `None`: no decision.
-pub async fn ask(state: &AppState, user: Uuid, id: &str, cancel: &CancellationToken) -> Option<bool> {
+pub async fn ask(state: &AppState, user: Uuid, chat: Uuid, id: &str, cancel: &CancellationToken) -> Option<bool> {
     let (tx, rx) = oneshot::channel();
-    state.approvals.insert(id.to_string(), Pending { user_id: user, tx });
+    state.approvals.insert(id.to_string(), Pending { user_id: user, chat_id: chat, tx });
     let decided = tokio::select! {
         r = rx => r.ok(),
         _ = cancel.cancelled() => None,

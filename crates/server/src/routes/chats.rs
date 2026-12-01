@@ -127,6 +127,15 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     )))
 }
 
+/// `GET /api/chats/waiting`: the person's chats with a call waiting for them to allow or decline
+/// it (on this replica, like the decision itself).
+pub async fn waiting(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Json<Value> {
+    let mut chats: Vec<Uuid> = state.approvals.iter().filter(|p| p.user_id == user.id).map(|p| p.chat_id).collect();
+    chats.sort();
+    chats.dedup();
+    Json(json!({ "chats": chats }))
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateChat {

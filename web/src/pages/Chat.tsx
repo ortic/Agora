@@ -897,10 +897,11 @@ const TOOL_STATUS: Record<string, string> = { denied: 'declined', blocked: 'bloc
 function Decide({ id }: { id: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const qc = useQueryClient()
   const decide = (allow: boolean) => {
     setBusy(true)
     setError(null)
-    api.post(`/tool-calls/${id}/decision`, { allow }).catch((e) => {
+    api.post(`/tool-calls/${id}/decision`, { allow }).then(() => qc.invalidateQueries({ queryKey: ['chats-waiting'] })).catch((e) => {
       setBusy(false)
       setError(e instanceof Error ? e.message : String(e))
     })

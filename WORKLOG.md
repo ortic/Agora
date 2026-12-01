@@ -320,6 +320,12 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Admin: Cloud → "People may let commands and file changes run without asking"
   (`personalAuto`, on by default; only matters with approval `ask`)
 
+### Chat list: chats waiting for the person (2026-12-01)
+- A call waiting to be allowed remembers its chat (`mcp::Pending.chat_id`); `GET /api/chats/waiting`
+  lists the person's chats with one (in memory, on this replica, like the decision itself)
+- The sidebar asks every 4 s (also in a background tab): those chats get a pulsing dot and a
+  highlight, the phone's menu button a dot, the tab's title the count, e.g. "(2) Agora"
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and
