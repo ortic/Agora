@@ -179,6 +179,13 @@ export function ChatPage({ me }: { me: Me }) {
     if (!id) setCloudOn(cloudDefault)
   }, [id, projectId, cloudDefault])
   const loadedFor = useRef<string | null>(null)
+  const shownId = useRef(id)
+  shownId.current = id
+  // the chat list points out chats with answers the person hasn't seen yet
+  const markRead = useCallback(
+    (chatId: string) => api.post(`/chats/${chatId}/read`).then(() => qc.invalidateQueries({ queryKey: ['chats'] }), () => {}),
+    [qc],
+  )
 
   // load the chat into local state (once per chat)
   useEffect(() => {
@@ -197,6 +204,7 @@ export function ChatPage({ me }: { me: Me }) {
     setSystemPrompt(c.systemPrompt ?? '')
     setChatProject(c.projectId)
     for (const live of data.data.live) follow(live)
+    markRead(c.id)
   }, [data.data]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // a chat started with /clear takes over the settings of the one it was typed in
@@ -267,10 +275,12 @@ export function ChatPage({ me }: { me: Me }) {
       }
     })
     if (ev.type === 'done') {
-      qc.invalidateQueries({ queryKey: ['chats'] })
+      // seen when it finished in front of the person
+      if (ev.message.chatId === shownId.current) markRead(ev.message.chatId)
+      else qc.invalidateQueries({ queryKey: ['chats'] })
       if (ev.message.status === 'complete' && ev.message.content && me.speech.output !== 'off' && getSpeechPrefs().autoRead) read(me.speech.output, ev.message.id, ev.message.content)
     }
-  }, [qc, me.speech.output])
+  }, [qc, markRead, me.speech.output])
 
   // reading stops with the chat it belongs to
   useEffect(() => stopReading, [id])

@@ -13,6 +13,7 @@ export function Chatting({ me }: { me: Me }) {
           <li>An answer keeps being written when you close the tab. Open the chat again and it continues where it is.</li>
           <li>Under every answer you see the model, the tokens, the cost and the time it took.</li>
           <li>The list on the left has search; a chat can be renamed, pinned to the top or deleted from its menu. Titles are written automatically after the first answer.</li>
+          <li>Chats with news stand out in the list: a spinner while an answer is being written (it goes on when you leave the chat), a dot and a bold title when an answer came in that you haven't opened yet, and a pulsing orange dot when the model waits for you to allow something. The others are shown dimmed.</li>
         </ul>
       </Section>
       <Section title="Changing your mind: edits and branches">

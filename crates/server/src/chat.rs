@@ -1276,7 +1276,7 @@ async fn finish(job: &Job, hub: &Hub, out: Outcome, started: Instant) {
     if let Err(e) = res {
         tracing::error!("storing the answer failed: {e}");
     }
-    let _ = sqlx::query("UPDATE chats SET updated_at = now() WHERE id = $1").bind(job.chat_id).execute(&state.db).await;
+    let _ = sqlx::query("UPDATE chats SET updated_at = now(), answered_at = now() WHERE id = $1").bind(job.chat_id).execute(&state.db).await;
     if let Ok(msg) = crate::routes::chats::load_message(state, job.assistant_msg).await {
         hub.publish(json!({ "type": "done", "message": msg }));
     }

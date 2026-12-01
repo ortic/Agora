@@ -27,6 +27,8 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
     queryKey: ['chats', q],
     queryFn: () => api.get<ChatSummary[]>(`/chats${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`),
     placeholderData: (prev) => prev,
+    // answers go on without the browser: follow them closely while some are being written
+    refetchInterval: (query) => (query.state.data?.some((c) => c.answering) ? 3000 : 30000),
   })
   const groups = useMemo(() => {
     const out: [string, ChatSummary[]][] = []
@@ -183,11 +185,17 @@ function ChatItem({ chat, waiting }: { chat: ChatSummary; waiting: boolean }) {
   return (
     <Link
       to={`/c/${chat.id}`}
-      className={`chat-item${active ? ' active' : ''}${waiting ? ' waiting' : ''}`}
+      className={`chat-item${active ? ' active' : ''}${waiting ? ' waiting' : chat.answering ? ' answering' : chat.unread ? ' unread' : ' quiet'}`}
       aria-current={active ? 'page' : undefined}
-      title={waiting ? 'Waiting for you: the model wants to run something' : undefined}
+      title={waiting ? 'Waiting for you: the model wants to run something' : chat.answering ? 'Answering…' : chat.unread ? 'New answer' : undefined}
     >
-      {waiting && <span className="waiting-dot" aria-label="Waiting for you" />}
+      {waiting ? (
+        <span className="waiting-dot" aria-label="Waiting for you" />
+      ) : chat.answering ? (
+        <span className="spinner" aria-label="Answering" />
+      ) : (
+        chat.unread && !active && <span className="unread-dot" aria-label="New answer" />
+      )}
       <span className="title">{chat.title}</span>
       {chat.project && <span className="project-tag" title={`In the project ${chat.project}`}>{chat.project}</span>}
       <span className="actions" onClick={(e) => e.preventDefault()}>

@@ -104,8 +104,12 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let pattern =
         q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
-    let rows: Vec<(Uuid, String, bool, Option<Uuid>, chrono::DateTime<chrono::Utc>, Option<Uuid>, Option<String>)> = sqlx::query_as(
-        "SELECT c.id, c.title, c.pinned, c.model_id, c.updated_at, c.project_id, p.name FROM chats c LEFT JOIN projects p ON p.id = c.project_id
+    type Row = (Uuid, String, bool, Option<Uuid>, chrono::DateTime<chrono::Utc>, Option<Uuid>, Option<String>, bool, bool);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT c.id, c.title, c.pinned, c.model_id, c.updated_at, c.project_id, p.name,
+                EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.status = 'streaming'),
+                c.answered_at IS NOT NULL AND (c.read_at IS NULL OR c.answered_at > c.read_at)
+           FROM chats c LEFT JOIN projects p ON p.id = c.project_id
           WHERE c.user_id = $1 AND c.deleted_at IS NULL AND ($5::uuid IS NULL OR c.project_id = $5)
             AND ($2::text IS NULL OR c.title ILIKE $2 OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.content ILIKE $2))
             AND ($4::timestamptz IS NULL OR c.updated_at < $4)
@@ -120,11 +124,21 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     .await?;
     Ok(Json(json!(
         rows.iter()
-            .map(|(id, title, pinned, model, at, project, project_name)| json!({
+            .map(|(id, title, pinned, model, at, project, project_name, answering, unread)| json!({
                 "id": id, "title": title, "pinned": pinned, "modelId": model, "updatedAt": at, "projectId": project, "project": project_name,
+                // an answer is being written / came in since the person last opened the chat
+                "answering": answering, "unread": unread,
             }))
             .collect::<Vec<_>>()
     )))
+}
+
+/// `POST /api/chats/{id}/read`: the person has seen the chat's answers (the chat list stops
+/// pointing it out).
+pub async fn read(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    own_chat(&state, &user, id).await?;
+    sqlx::query("UPDATE chats SET read_at = now() WHERE id = $1").bind(id).execute(&state.db).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/chats/waiting`: the person's chats with a call waiting for them to allow or decline

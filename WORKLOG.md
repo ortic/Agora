@@ -369,6 +369,18 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Checked in a headless browser with mocked API data (menu, completion, unknown command, queue,
   the menu at 390 px); the queue going out when a real answer ends isn't exercised there
 
+### Chat list: answers running and answers not opened yet (2026-12-01)
+- `chats.answered_at` (set when an answer is stored) and `chats.read_at` (`POST /chats/{id}/read`,
+  sent when the chat is opened and when an answer finishes while it is shown); migration 0013
+  counts everything before it as seen
+- `GET /chats` gives each chat `answering` (a message is `streaming`) and `unread`
+- Sidebar, next to the waiting dot: a spinner while answering, a dot and bold title for an unread
+  answer, the other chats dimmed; the list is fetched every 3 s while an answer runs, else every
+  30 s (an answer started elsewhere shows up within that). Help (user) updated
+- Verified with a mock model and a throwaway Postgres: answering while the browser is gone, unread
+  after it ends, cleared by `read`; in Chromium: spinner, then dot, opened chat read, no console errors
+- Not verified: the desktop app (shows no markers, doesn't mark chats read)
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

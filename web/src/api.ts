@@ -135,6 +135,10 @@ export interface ChatSummary {
   projectId: string | null
   /** the project's name */
   project: string | null
+  /** an answer is being written (on the server: it goes on without the browser) */
+  answering: boolean
+  /** an answer came in since the person last opened the chat */
+  unread: boolean
 }
 
 export interface ProjectSummary {
