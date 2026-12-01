@@ -1246,9 +1246,18 @@ async fn record_web(job: &Job, kind: &str, engine: &str, query: Option<&str>, ur
 }
 
 /// Stores the answer, tells the browser, audits it and writes a title.
-async fn finish(job: &Job, hub: &Hub, out: Outcome, started: Instant) {
+async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
     let state = &job.state;
-    let (mut content, parts) = hub.snapshot();
+    // stopped by a restart, not by the person
+    if out.status == "stopped" && state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+        out.status = "error";
+        out.error = Some(INTERRUPTED.into());
+    }
+    let (mut content, mut parts) = hub.snapshot();
+    // a call cut off with the answer (its end never came) isn't shown as still running
+    for p in parts.iter_mut().filter(|p| matches!(p["status"].as_str(), Some("running" | "asking"))) {
+        p["status"] = json!("stopped");
+    }
     if let Some(note) = &out.note {
         let n = format!("\n\n*{note}*");
         hub.publish(json!({ "type": "text", "d": n }));
@@ -1357,9 +1366,13 @@ async fn write_title(job: &Job, answer: &str) -> Option<String> {
     Some(title)
 }
 
+/// Why an answer ended when the server restarted while it was written.
+const INTERRUPTED: &str = "Interrupted: the server restarted while answering. Send the message again to go on.";
+
 /// Answers left streaming by a stopped server are marked as interrupted.
 pub async fn recover(state: &AppState) -> anyhow::Result<()> {
-    let n = sqlx::query("UPDATE messages SET status = 'error', error = 'interrupted: the server restarted while answering' WHERE status = 'streaming'")
+    let n = sqlx::query("UPDATE messages SET status = 'error', error = $1 WHERE status = 'streaming'")
+        .bind(INTERRUPTED)
         .execute(&state.db)
         .await?
         .rows_affected();

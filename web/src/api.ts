@@ -214,13 +214,13 @@ export interface SearchHit {
 
 export type Part =
   | { type: 'reasoning'; text: string }
-  | { type: 'search'; id: string; engine: string; query: string; status: 'running' | 'done' | 'error'; results?: SearchHit[]; error?: string | null }
-  | { type: 'fetch'; id: string; url: string; title?: string; status: 'running' | 'done' | 'error'; error?: string | null }
-  | { type: 'knowledge'; id: string; source: string; query: string; status: 'running' | 'done' | 'error'; results?: SearchHit[]; error?: string | null }
+  | { type: 'search'; id: string; engine: string; query: string; status: 'running' | 'done' | 'error' | 'stopped'; results?: SearchHit[]; error?: string | null }
+  | { type: 'fetch'; id: string; url: string; title?: string; status: 'running' | 'done' | 'error' | 'stopped'; error?: string | null }
+  | { type: 'knowledge'; id: string; source: string; query: string; status: 'running' | 'done' | 'error' | 'stopped'; results?: SearchHit[]; error?: string | null }
   | ToolPart
   | { type: 'attachment'; id: string; name: string; mediaType: string; size: number }
   | { type: 'agent'; id: string; description: string; prompt: string; status: 'running' | 'done' | 'error' | 'stopped'; steps: number; output?: string; error?: string | null }
-  | { type: 'compaction'; id: string; status: 'running' | 'done' | 'error'; error?: string | null }
+  | { type: 'compaction'; id: string; status: 'running' | 'done' | 'error' | 'stopped'; error?: string | null }
   | CloudPart
 
 /** The cloud environment an answer works in, while it is started and the folder made. */
@@ -335,7 +335,7 @@ export interface ToolPart {
   tool: string
   input: Record<string, unknown> | null
   /** asking: waits for the person to allow it */
-  status: 'asking' | 'running' | 'done' | 'error' | 'denied' | 'blocked' | 'timeout'
+  status: 'asking' | 'running' | 'done' | 'error' | 'denied' | 'blocked' | 'timeout' | 'stopped'
   output?: string
   error?: string | null
   /** images and PDFs the tool showed the model */

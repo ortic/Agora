@@ -1282,7 +1282,7 @@ function toolSummary(p: ToolPart): { verb: string; what: string; mono: boolean }
   }
 }
 
-const TOOL_STATUS: Record<string, string> = { denied: 'declined', blocked: 'blocked by policy', timeout: 'timed out', error: 'failed', asking: 'waiting for you' }
+const TOOL_STATUS: Record<string, string> = { denied: 'declined', blocked: 'blocked by policy', timeout: 'timed out', error: 'failed', asking: 'waiting for you', stopped: 'stopped' }
 
 /** Allow / Decline for a call that waits for the person. */
 function Decide({ id }: { id: string }) {
@@ -1433,6 +1433,7 @@ function PartView({ p, live }: { p: Part; live: boolean }) {
           <span className="grow" />
           {p.status === 'done' && <span className="faint">{plural(n, p.type === 'knowledge' ? 'passage' : 'result')}</span>}
           {p.status === 'error' && <span className="error-text">{p.error ?? 'failed'}</span>}
+          {p.status === 'stopped' && <span className="faint">stopped</span>}
         </summary>
         {n > 0 && (
           <div className="sources">
@@ -1455,6 +1456,7 @@ function PartView({ p, live }: { p: Part; live: boolean }) {
         {p.title || hostOf(p.url)}
       </a>
       {p.status === 'error' && <span className="error-text">{p.error}</span>}
+      {p.status === 'stopped' && <span className="faint">stopped</span>}
     </div>
   )
 }

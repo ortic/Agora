@@ -402,6 +402,12 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Not covered: a session started over (the old one gone) gets earlier messages as text only, so
   their files are left out; PDFs returned by tools still aren't passed to Claude Code
 
+### Answers cut off by a restart (2026-12-01)
+- A deploy stopped an answer waiting in `command_output`: it was stored as `stopped` with that
+  call still `running` (its end never came), so the chat showed a spinner on an idle chat
+- `finish` stores calls still running or asking as `stopped` (shown as such), and an answer
+  stopped because the server shuts down as an error saying so, like `recover` does
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and
