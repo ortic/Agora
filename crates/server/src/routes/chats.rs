@@ -141,6 +141,15 @@ pub async fn read(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /api/chats/read`: the person has seen the answers of all their chats.
+pub async fn read_all(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<StatusCode> {
+    sqlx::query("UPDATE chats SET read_at = now() WHERE user_id = $1 AND deleted_at IS NULL AND answered_at > COALESCE(read_at, '-infinity')")
+        .bind(user.id)
+        .execute(&state.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `GET /api/chats/waiting`: the person's chats with a call waiting for them to allow or decline
 /// it (on this replica, like the decision itself).
 pub async fn waiting(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Json<Value> {

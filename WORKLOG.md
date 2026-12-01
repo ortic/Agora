@@ -381,6 +381,18 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   after it ends, cleared by `read`; in Chromium: spinner, then dot, opened chat read, no console errors
 - Not verified: the desktop app (shows no markers, doesn't mark chats read)
 
+### Sidebar: chat list menu (2026-12-01)
+- Projects moved to the lower box above Administration; a "Chats" heading with a menu (sliders
+  icon, a dot on it when not on the defaults): Search (the field shows only when asked for or
+  while it has text; Esc clears it), Mark all as read (`POST /chats/read`), Show: all / active
+  (answering or waiting) / unread / pinned / without a project, Group by: day / project / none
+- Filtering is client-side over the list `GET /chats` returns (its 200 latest); a chip under the
+  heading shows a filter and clears it. Group headings fold (not while searching), show the count
+  on hover and, folded, whether a chat in them wants attention. Choices in localStorage
+  (`agora-chat-list`). Grouped by project, the project tag on each chat is left out
+- Verified in Chromium against a throwaway Postgres (DOM, not visually): each grouping, folding,
+  filter + search, mark all read
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

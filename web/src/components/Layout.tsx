@@ -1,12 +1,70 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Search, Server, Settings, Shield, Trash2 } from 'lucide-react'
+import {
+  Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Search, Server, Settings,
+  Shield, SlidersHorizontal, Trash2, X,
+} from 'lucide-react'
 import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api'
 import { Avatar } from '../ui'
 
-function groupOf(iso: string, pinned: boolean): string {
-  if (pinned) return 'Pinned'
+type Filter = 'all' | 'active' | 'unread' | 'pinned' | 'noProject'
+type Grouping = 'day' | 'project' | 'none'
+interface ListPrefs {
+  filter: Filter
+  group: Grouping
+  /** the groups folded away */
+  collapsed: string[]
+}
+
+const FILTERS: [Filter, string, string][] = [
+  ['all', 'All chats', ''],
+  ['active', 'Active', 'answering or waiting for you'],
+  ['unread', 'Unread', 'with an answer not opened yet'],
+  ['pinned', 'Pinned', ''],
+  ['noProject', 'Without a project', ''],
+]
+const GROUPINGS: [Grouping, string][] = [
+  ['day', 'Day'],
+  ['project', 'Project'],
+  ['none', "Don't group"],
+]
+
+/** How the person likes the chat list (kept in the browser). */
+function useListPrefs(): [ListPrefs, (p: ListPrefs) => void] {
+  const [prefs, set] = useState<ListPrefs>(() => {
+    const d: ListPrefs = { filter: 'all', group: 'day', collapsed: [] }
+    try {
+      return { ...d, ...JSON.parse(localStorage.getItem('agora-chat-list') ?? '{}') }
+    } catch {
+      return d
+    }
+  })
+  return [
+    prefs,
+    (p) => {
+      localStorage.setItem('agora-chat-list', JSON.stringify(p))
+      set(p)
+    },
+  ]
+}
+
+function keep(c: ChatSummary, f: Filter, waiting: boolean): boolean {
+  switch (f) {
+    case 'active':
+      return c.answering || waiting
+    case 'unread':
+      return c.unread
+    case 'pinned':
+      return c.pinned
+    case 'noProject':
+      return !c.projectId
+    default:
+      return true
+  }
+}
+
+function dayOf(iso: string): string {
   const d = new Date(iso)
   const today = new Date()
   today.setHours(0, 0, 0, 0)
@@ -16,6 +74,139 @@ function groupOf(iso: string, pinned: boolean): string {
   if (days <= 7) return 'Previous 7 days'
   if (days <= 30) return 'Previous 30 days'
   return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+}
+
+/**
+ * The chats in groups of [key, label, chats]: pinned ones first, then by day or by project (in the
+ * order of their latest chat, the chats without a project last). The list comes newest first.
+ */
+function groupChats(chats: ChatSummary[], by: Grouping): [string, string, ChatSummary[]][] {
+  const out = new Map<string, [string, string, ChatSummary[]]>()
+  const add = (key: string, label: string, c: ChatSummary) => {
+    const g = out.get(key)
+    if (g) g[2].push(c)
+    else out.set(key, [key, label, [c]])
+  }
+  if (chats.some((c) => c.pinned)) out.set('pinned', ['pinned', 'Pinned', []])
+  for (const c of chats) {
+    if (c.pinned) add('pinned', 'Pinned', c)
+    else if (by === 'day') add(`day:${dayOf(c.updatedAt)}`, dayOf(c.updatedAt), c)
+    else if (by === 'project' && c.projectId) add(`project:${c.projectId}`, c.project ?? 'Project', c)
+    else if (by === 'project') continue
+    else add('all', '', c)
+  }
+  if (by === 'project') for (const c of chats) if (!c.pinned && !c.projectId) add('project:none', 'No project', c)
+  const groups = [...out.values()]
+  // without grouping, headings only to set the pinned chats apart
+  if (by === 'none' && groups.length === 1) groups[0][1] = ''
+  else if (by === 'none') for (const g of groups) if (g[0] === 'all') g[1] = 'Other chats'
+  return groups
+}
+
+/** On a folded group: whether something in it wants attention. */
+function Attention({ items, waiting }: { items: ChatSummary[]; waiting: Set<string> }) {
+  if (items.some((c) => waiting.has(c.id))) return <span className="waiting-dot" title="A chat in it waits for you" />
+  if (items.some((c) => c.answering)) return <span className="spinner" title="An answer is being written" />
+  if (items.some((c) => c.unread)) return <span className="unread-dot" title="New answers" />
+  return null
+}
+
+/** The chat list's menu: search, filter, grouping. */
+function ChatListMenu({
+  prefs,
+  setPrefs,
+  onSearch,
+  unreadCount,
+  onMarkAllRead,
+}: {
+  prefs: ListPrefs
+  setPrefs: (p: ListPrefs) => void
+  onSearch: () => void
+  unreadCount: number
+  onMarkAllRead: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', esc)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', esc)
+    }
+  }, [open])
+  const changed = prefs.filter !== 'all' || prefs.group !== 'day'
+  const pick = (p: ListPrefs) => {
+    setPrefs(p)
+    setOpen(false)
+  }
+  return (
+    <div className="chat-menu" ref={ref}>
+      <button
+        className={`icon-btn${open ? ' on' : ''}`}
+        title="Search, filter and group the chats"
+        aria-label="Search, filter and group the chats"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <SlidersHorizontal size={15} />
+        {changed && <span className="changed-dot" />}
+      </button>
+      {open && (
+        <div className="menu right chat-list-menu" role="menu">
+          <button
+            className="menu-item"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
+              onSearch()
+            }}
+          >
+            <Search size={15} /> <span className="grow">Search</span>
+          </button>
+          <button
+            className="menu-item"
+            role="menuitem"
+            disabled={unreadCount === 0}
+            onClick={() => {
+              setOpen(false)
+              onMarkAllRead()
+            }}
+          >
+            <CheckCheck size={15} /> <span className="grow">Mark all as read</span>
+            {unreadCount > 0 && <span className="sub">{unreadCount}</span>}
+          </button>
+          <div className="menu-label">Show</div>
+          {FILTERS.map(([f, label, sub]) => (
+            <button key={f} className="menu-item" role="menuitemradio" aria-checked={prefs.filter === f} onClick={() => pick({ ...prefs, filter: f })}>
+              <span className="check">{prefs.filter === f && <Check size={14} />}</span>
+              <span className="grow">
+                {label}
+                {sub && <div className="sub">{sub}</div>}
+              </span>
+            </button>
+          ))}
+          <div className="menu-label">Group by</div>
+          {GROUPINGS.map(([g, label]) => (
+            <button key={g} className="menu-item" role="menuitemradio" aria-checked={prefs.group === g} onClick={() => pick({ ...prefs, group: g })}>
+              <span className="check">{prefs.group === g && <Check size={14} />}</span>
+              <span className="grow">{label}</span>
+            </button>
+          ))}
+          {prefs.collapsed.length > 0 && (
+            <button className="menu-item" role="menuitem" onClick={() => pick({ ...prefs, collapsed: [] })}>
+              <span className="check" />
+              <span className="grow">Unfold all groups</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function Layout({ me, children }: { me: Me; children: ReactNode }) {
@@ -30,16 +221,13 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
     // answers go on without the browser: follow them closely while some are being written
     refetchInterval: (query) => (query.state.data?.some((c) => c.answering) ? 3000 : 30000),
   })
-  const groups = useMemo(() => {
-    const out: [string, ChatSummary[]][] = []
-    for (const c of chats.data ?? []) {
-      const g = groupOf(c.updatedAt, c.pinned)
-      const last = out[out.length - 1]
-      if (last && last[0] === g) last[1].push(c)
-      else out.push([g, [c]])
-    }
-    return out
-  }, [chats.data])
+  const [prefs, setPrefs] = useListPrefs()
+  const [searchOpen, setSearchOpen] = useState(false)
+  const showSearch = searchOpen || q !== ''
+  const markAllRead = useMutation({
+    mutationFn: () => api.post('/chats/read'),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['chats'] }),
+  })
   const logout = useMutation({
     mutationFn: () => api.post('/auth/logout'),
     onSuccess: () => {
@@ -57,6 +245,9 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
     refetchIntervalInBackground: true,
   })
   const waiting = useMemo(() => new Set(waitingQuery.data?.chats ?? []), [waitingQuery.data])
+  const shown = useMemo(() => (chats.data ?? []).filter((c) => keep(c, prefs.filter, waiting.has(c.id))), [chats.data, prefs.filter, waiting])
+  const groups = useMemo(() => groupChats(shown, prefs.group), [shown, prefs.group])
+  const unreadCount = chats.data?.filter((c) => c.unread).length ?? 0
   useEffect(() => {
     const base = document.title.replace(/^\(\d+\) /, '')
     document.title = waiting.size ? `(${waiting.size}) ${base}` : base
@@ -72,9 +263,6 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
           <Link to="/" className="btn" style={{ justifyContent: 'flex-start' }}>
             <MessageSquarePlus size={16} /> New chat
           </Link>
-          <NavLink to="/projects" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
-            <FolderKanban size={16} /> Projects
-          </NavLink>
           {/* (it lives in the settings; here only while an environment needs an answer) */}
           {cloud.data?.envs.some((e) => e.noticeAt && e.manage) && (
             <NavLink to="/cloud" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
@@ -82,23 +270,89 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
               <span className="badge warn" style={{ marginLeft: 'auto' }} title="An environment hasn't been used for long: is it still needed?">!</span>
             </NavLink>
           )}
+        </div>
+        <div className="chat-head">
+          <span className="grow">Chats</span>
+          <ChatListMenu
+            prefs={prefs}
+            setPrefs={setPrefs}
+            onSearch={() => setSearchOpen(true)}
+            unreadCount={unreadCount}
+            onMarkAllRead={() => markAllRead.mutate()}
+          />
+        </div>
+        {showSearch && (
           <div className="sidebar-search">
             <Search size={15} />
-            <input className="input" placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search chats" />
+            <input
+              className="input"
+              autoFocus
+              placeholder="Search chats"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setQ('')
+                  setSearchOpen(false)
+                }
+              }}
+              aria-label="Search chats"
+            />
+            <button
+              className="icon-btn"
+              title="Close the search"
+              aria-label="Close the search"
+              onClick={() => {
+                setQ('')
+                setSearchOpen(false)
+              }}
+            >
+              <X size={14} />
+            </button>
           </div>
-        </div>
-        <nav className="chat-list">
-          {groups.map(([g, items]) => (
-            <div key={g}>
-              <div className="chat-group">{g}</div>
-              {items.map((c) => (
-                <ChatItem key={c.id} chat={c} waiting={waiting.has(c.id)} />
-              ))}
+        )}
+        {prefs.filter !== 'all' && (
+          <div className="chat-filter-chip">
+            <span className="grow">Showing: {FILTERS.find((f) => f[0] === prefs.filter)?.[1]}</span>
+            <button className="icon-btn" title="Show all chats" aria-label="Show all chats" onClick={() => setPrefs({ ...prefs, filter: 'all' })}>
+              <X size={13} />
+            </button>
+          </div>
+        )}
+        <nav className="chat-list" aria-label="Chat list">
+          {groups.map(([key, label, items]) => {
+            // (a search shows all it finds)
+            const collapsed = !q && prefs.collapsed.includes(key)
+            return (
+              <div key={key}>
+                {label && (
+                  <button
+                    className="chat-group"
+                    aria-expanded={!collapsed}
+                    onClick={() =>
+                      setPrefs({ ...prefs, collapsed: collapsed ? prefs.collapsed.filter((k) => k !== key) : [...prefs.collapsed, key] })
+                    }
+                  >
+                    {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                    <span className="grow">{label}</span>
+                    {collapsed && <Attention items={items} waiting={waiting} />}
+                    <span className="count">{items.length}</span>
+                  </button>
+                )}
+                {!collapsed && items.map((c) => <ChatItem key={c.id} chat={c} waiting={waiting.has(c.id)} showProject={prefs.group !== 'project'} />)}
+              </div>
+            )
+          })}
+          {chats.data && shown.length === 0 && (
+            <div className="faint" style={{ padding: '16px 8px', fontSize: 13 }}>
+              {q ? 'No chats found.' : prefs.filter !== 'all' ? 'No chats match the filter.' : 'Your chats show up here.'}
             </div>
-          ))}
-          {chats.data?.length === 0 && <div className="faint" style={{ padding: '16px 8px', fontSize: 13 }}>{q ? 'No chats found.' : 'Your chats show up here.'}</div>}
+          )}
         </nav>
         <div className="sidebar-foot">
+          <NavLink to="/projects" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
+            <FolderKanban size={16} /> Projects
+          </NavLink>
           {canAudit(user) && (
             <NavLink to="/admin" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
               <Shield size={16} /> Administration
@@ -141,7 +395,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   )
 }
 
-function ChatItem({ chat, waiting }: { chat: ChatSummary; waiting: boolean }) {
+function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: boolean; showProject: boolean }) {
   const { id } = useParams()
   const active = location.pathname === `/c/${chat.id}` || id === chat.id
   const [editing, setEditing] = useState(false)
@@ -197,7 +451,7 @@ function ChatItem({ chat, waiting }: { chat: ChatSummary; waiting: boolean }) {
         chat.unread && !active && <span className="unread-dot" aria-label="New answer" />
       )}
       <span className="title">{chat.title}</span>
-      {chat.project && <span className="project-tag" title={`In the project ${chat.project}`}>{chat.project}</span>}
+      {showProject && chat.project && <span className="project-tag" title={`In the project ${chat.project}`}>{chat.project}</span>}
       <span className="actions" onClick={(e) => e.preventDefault()}>
         <button className="icon-btn" title={chat.pinned ? 'Unpin' : 'Pin'} aria-label={chat.pinned ? 'Unpin' : 'Pin'} onClick={() => update.mutate({ pinned: !chat.pinned })}>
           {chat.pinned ? <PinOff size={14} /> : <Pin size={14} />}

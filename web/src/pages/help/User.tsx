@@ -12,7 +12,8 @@ export function Chatting({ me }: { me: Me }) {
           <li><b>Enter</b> sends, <b>Shift+Enter</b> starts a new line. <b>Stop</b> ends an answer that is being written.</li>
           <li>An answer keeps being written when you close the tab. Open the chat again and it continues where it is.</li>
           <li>Under every answer you see the model, the tokens, the cost and the time it took.</li>
-          <li>The list on the left has search; a chat can be renamed, pinned to the top or deleted from its menu. Titles are written automatically after the first answer.</li>
+          <li>The sliders icon next to <b>Chats</b> on the left opens the list's menu: search the chats (titles and messages), show only some of them (active, unread, pinned, without a project), group them by day or by project, or mark them all as read. A group can be folded away with a click on its heading. The browser remembers these choices.</li>
+          <li>A chat can be renamed, pinned to the top or deleted from its menu. Titles are written automatically after the first answer.</li>
           <li>Chats with news stand out in the list: a spinner while an answer is being written (it goes on when you leave the chat), a dot and a bold title when an answer came in that you haven't opened yet, and a pulsing orange dot when the model waits for you to allow something. The others are shown dimmed.</li>
         </ul>
       </Section>

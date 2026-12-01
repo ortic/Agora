@@ -113,11 +113,37 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
 .sidebar-top { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; padding: 2px 4px 6px; }
 .brand img { width: 22px; height: 22px; }
-.sidebar-search { position: relative; }
-.sidebar-search svg { position: absolute; left: 9px; top: 9px; color: var(--text-faint); }
-.sidebar-search .input { padding-left: 30px; height: 34px; background: var(--bg); }
+.sidebar-search { position: relative; margin: 0 12px 6px; }
+.sidebar-search > svg { position: absolute; left: 9px; top: 9px; color: var(--text-faint); }
+.sidebar-search .input { padding-left: 30px; padding-right: 32px; height: 34px; background: var(--bg); }
+.sidebar-search .icon-btn { position: absolute; right: 3px; top: 3px; width: 28px; height: 28px; }
+.chat-head {
+  display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 16px; margin-top: 4px; border-top: 1px solid var(--border);
+  font-size: 13px; font-weight: 650; color: var(--text-soft);
+}
+.chat-menu { position: relative; }
+.chat-menu > .icon-btn { position: relative; }
+.chat-menu > .icon-btn.on { background: var(--bg-hover); color: var(--text); }
+.chat-menu .changed-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.menu.chat-list-menu { min-width: 230px; max-height: min(520px, calc(100vh - 160px)); }
+.chat-list-menu .menu-item { align-items: center; color: inherit; font: inherit; }
+.chat-list-menu .menu-item:disabled { opacity: 0.5; cursor: default; background: none; }
+.chat-list-menu .check { display: inline-flex; width: 15px; flex-shrink: 0; color: var(--accent-text); }
+.chat-filter-chip {
+  display: flex; align-items: center; gap: 4px; margin: 0 12px 4px; padding: 0 2px 0 10px; height: 28px; border-radius: 99px;
+  background: var(--accent-soft); color: var(--accent-text); font-size: 12.5px;
+}
+.chat-filter-chip .icon-btn { width: 24px; height: 24px; color: inherit; }
 .chat-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
-.chat-group { font-size: 12px; font-weight: 600; color: var(--text-faint); padding: 12px 8px 4px; }
+.chat-group {
+  display: flex; align-items: center; gap: 4px; width: 100%; border: 0; background: none; cursor: pointer; text-align: left; font: inherit;
+  font-size: 12px; font-weight: 600; color: var(--text-faint); padding: 12px 8px 4px 4px; border-radius: 6px;
+}
+.chat-group:hover { color: var(--text-soft); }
+.chat-group .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-group .count { font-weight: 500; opacity: 0; }
+.chat-group:hover .count, .chat-group:focus-visible .count { opacity: 1; }
+.chat-group .spinner { width: 10px; height: 10px; }
 .chat-item {
   display: flex; align-items: center; gap: 4px; border-radius: 8px; padding: 0 4px 0 10px; height: 34px; color: var(--text);
   text-decoration: none; position: relative;
