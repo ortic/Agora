@@ -137,7 +137,8 @@ pub async fn upload(
     files::check_path(&q.dir).map_err(bad)?;
     files::check_name(&q.name).map_err(bad)?;
     let target = files::join(&q.dir, &q.name);
-    let tmp = files::upload_start(&vm, &q.dir, &q.name, q.replace).await.map_err(|e| if e.contains("already there") { ApiError::Conflict(e) } else { bad(e) })?;
+    let tmp =
+        files::upload_start(&vm, &q.dir, &q.name, q.replace).await.map_err(|e| if e.contains("already there") { ApiError::Conflict(e) } else { bad(e) })?;
     let written = async {
         let mut stream = body.into_data_stream();
         let mut buf: Vec<u8> = Vec::with_capacity(files::WRITE_CHUNK);
@@ -232,7 +233,12 @@ pub async fn delete(
 }
 
 /// `GET …/files/text?path=`: a text file's content.
-pub async fn read_text(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>, Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
+pub async fn read_text(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<PathQuery>,
+) -> ApiResult<Json<Value>> {
     let vm = open(&state, &user, id).await?;
     let path = q.path.unwrap_or_default();
     files::check_path(&path).map_err(bad)?;

@@ -31,7 +31,7 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react'
-import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type ToolPart, type AttachmentIn, type CloudInfo } from '../api'
+import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { CloudMenu } from '../components/CloudMenu'
 import { dictationProblem, getSpeechPrefs, read, stopReading, useDictation, useReading, type SpeechMode } from '../speech'
@@ -269,15 +269,17 @@ export function ChatPage({ me }: { me: Me }) {
       if (!m) return ms
       switch (ev.type) {
         case 'snapshot':
-          return { ...ms, [tid]: { ...m, content: ev.content, parts: ev.parts } }
+          return { ...ms, [tid]: { ...m, content: ev.content, parts: ev.parts, activity: ev.activity ?? null } }
+        case 'activity':
+          return { ...ms, [tid]: { ...m, activity: ev.activity } }
         case 'text':
-          return { ...ms, [tid]: { ...m, content: m.content + ev.d } }
+          return { ...ms, [tid]: { ...m, content: m.content + ev.d, activity: null } }
         case 'reasoning': {
           const parts = [...m.parts]
           const last = parts[parts.length - 1]
           if (last?.type === 'reasoning') parts[parts.length - 1] = { ...last, text: last.text + ev.d }
           else parts.push({ type: 'reasoning', text: ev.d })
-          return { ...ms, [tid]: { ...m, parts } }
+          return { ...ms, [tid]: { ...m, parts, activity: null } }
         }
         case 'part': {
           const p = ev.part as Part & { id: string }
@@ -285,7 +287,7 @@ export function ChatPage({ me }: { me: Me }) {
           const i = parts.findIndex((x) => x.type === p.type && (x as { id?: string }).id === p.id)
           if (i >= 0) parts[i] = p
           else parts.push(p)
-          return { ...ms, [tid]: { ...m, parts } }
+          return { ...ms, [tid]: { ...m, parts, activity: null } }
         }
         case 'done':
           return { ...ms, [tid]: ev.message }
@@ -1380,7 +1382,12 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
   const { m, streaming } = props
   const reading = useReading()
   const mine = reading.id === m.id
-  const waiting = streaming && !m.content && m.parts.length === 0
+  // nothing on the page shows work yet, or any more: no text, and no step that is thinking, running or asking
+  // (the model can be quiet for minutes while it thinks or writes out a long tool call)
+  const last = m.parts[m.parts.length - 1]
+  const lastBusy = !!last && (last.type === 'reasoning' || ('status' in last && ['starting', 'running', 'asking'].includes(last.status)))
+  const activity = streaming ? m.activity : null
+  const waiting = streaming && !m.content && !lastBusy
   return (
     <div className="msg assistant">
       <div className="assistant-head" title={m.modelName ?? undefined}>{props.modelName ?? m.modelName ?? 'Assistant'}</div>
@@ -1391,14 +1398,19 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
           ))}
         </div>
       )}
-      {waiting && (
+      {waiting && !activity && (
         <div className="status-line">
           <span className="spinner" /> Thinking…
         </div>
       )}
       {m.content && (
         <div className={streaming ? 'streaming' : undefined}>
-          <Markdown text={m.content + (streaming ? ' ▍' : '')} />
+          <Markdown text={m.content + (streaming && !activity ? ' ▍' : '')} />
+        </div>
+      )}
+      {activity && (
+        <div className="status-line" style={m.content ? { marginTop: 8 } : undefined}>
+          <span className="spinner" /> {activityText(activity)}
         </div>
       )}
       {m.status === 'error' && (
@@ -1440,6 +1452,20 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
   )
 }
 
+/** What the model is busy with while nothing of it shows yet. */
+function activityText(a: Activity): string {
+  if (a.kind === 'thinking') return 'Thinking…'
+  const what: Record<string, string> = {
+    write_file: 'Writing a file',
+    edit_file: 'Writing an edit to a file',
+    run_command: 'Writing a command',
+    Task: 'Briefing a sub-agent',
+  }
+  // short calls are there at once: the size only says something for long ones
+  const size = a.chars >= 2000 ? ` (${a.chars >= 100_000 ? Math.round(a.chars / 1000) : (a.chars / 1000).toFixed(1)} KB so far)` : ''
+  return `${what[a.tool] ?? 'Preparing a step'}…${size}`
+}
+
 const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v))
 
 /** One line saying what a tool call on the person's computer does. */
@@ -1452,6 +1478,9 @@ function toolSummary(p: ToolPart): { verb: string; what: string; mono: boolean }
     case 'edit_file': return { verb: 'Edit', what: str(i.path), mono: true }
     case 'list_files': return { verb: 'List', what: str(i.path) || '.', mono: true }
     case 'search_files': return { verb: 'Search', what: str(i.pattern), mono: true }
+    case 'list_ports': return { verb: 'Look at the ports', what: '', mono: false }
+    case 'set_app_port': return { verb: 'Point the web address at port', what: str(i.port), mono: true }
+    case 'add_port': return { verb: 'Make port reachable', what: `${str(i.port)}${i.name ? ` (${str(i.name)})` : ''}`, mono: false }
     case 'browser_navigate': return { verb: 'Open', what: str(i.url), mono: false }
     case 'browser_snapshot': return { verb: 'Read the page', what: '', mono: false }
     case 'browser_click': return { verb: 'Click', what: `element ${str(i.ref)}`, mono: false }

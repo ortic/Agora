@@ -64,6 +64,39 @@ pub struct Spec {
     pub forwards: Vec<(u16, u16)>,
 }
 
+/// The virtual graphics card a VM gets when the server shares its own.
+const GPU_DEVICE: &str = "virtio-gpu-gl-pci";
+
+/// The server's render node to share with VMs, if `AGORA_CLOUD_GPU` wants one and it can be done.
+async fn gpu_node(cfg: &crate::config::Config, qemu: &str) -> Option<String> {
+    let usable = |p: &std::path::Path| std::fs::OpenOptions::new().read(true).write(true).open(p).is_ok();
+    let node = match cfg.cloud_gpu.trim() {
+        "" | "none" | "off" => return None,
+        "auto" => {
+            let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri").ok()?.flatten().map(|e| e.path()).collect();
+            nodes.sort();
+            nodes.into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD")) && usable(p))?
+        }
+        path => {
+            let p = std::path::PathBuf::from(path);
+            if !usable(&p) {
+                tracing::warn!("AGORA_CLOUD_GPU: {path} can't be opened by the server's user (the render group); environments start without a graphics card");
+                return None;
+            }
+            p
+        }
+    };
+    // (QEMU's OpenGL parts are a package of their own on some systems)
+    let help = async |flag: &str| tokio::process::Command::new(qemu).args([flag, "help"]).output().await.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    if !help("-device").await.contains(GPU_DEVICE) || !help("-display").await.contains("egl-headless") {
+        if cfg.cloud_gpu.trim() != "auto" {
+            tracing::warn!("AGORA_CLOUD_GPU: this QEMU can't share a graphics card (no {GPU_DEVICE} or no egl-headless display); environments start without one");
+        }
+        return None;
+    }
+    Some(node.to_string_lossy().into_owned())
+}
+
 /// How a script run in the VM ended.
 #[derive(Debug)]
 pub struct Exec {
@@ -210,15 +243,26 @@ impl Vm {
         for f in [RUNNER_SOCKET, QMP_SOCKET, TERMINAL_SOCKET, PID_FILE] {
             let _ = std::fs::remove_file(self.dir.join(f));
         }
-        let args = self.qemu_args(cfg, spec)?;
         let qemu = cfg.qemu.clone().unwrap_or_else(|| format!("qemu-system-{}", std::env::consts::ARCH));
-        let out = tokio::process::Command::new(&qemu)
-            .args(&args)
-            .current_dir(&self.dir)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .await
-            .map_err(|e| format!("{qemu} can't be started: {e} (is QEMU installed?)"))?;
+        let gpu = gpu_node(cfg, &qemu).await;
+        let launch = async |gpu: Option<&str>| {
+            tokio::process::Command::new(&qemu)
+                .args(self.qemu_args(cfg, spec, gpu)?)
+                .current_dir(&self.dir)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await
+                .map_err(|e| format!("{qemu} can't be started: {e} (is QEMU installed?)"))
+        };
+        let mut out = launch(gpu.as_deref()).await?;
+        // a graphics card that can't be shared after all doesn't keep the environment from starting
+        if !out.status.success() && gpu.is_some() {
+            tracing::warn!(vm = %self.id, "QEMU didn't start with the graphics card, starting without: {}", String::from_utf8_lossy(&out.stderr).trim());
+            for f in [RUNNER_SOCKET, QMP_SOCKET, TERMINAL_SOCKET, PID_FILE] {
+                let _ = std::fs::remove_file(self.dir.join(f));
+            }
+            out = launch(None).await?;
+        }
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             let err = err.lines().filter(|l| !l.contains("falling back to tcg")).collect::<Vec<_>>().join("; ");
@@ -231,14 +275,33 @@ impl Vm {
         }
         self.set_phase(Phase::Starting("Booting".into()));
         self.attach();
-        self.wait_ready(boot_timeout).await
+        self.wait_ready(boot_timeout).await?;
+        if self.has_gpu() {
+            // the environment's user (and its containers) may use the card without being in a group for it
+            let open = "sudo -n sh -c 'chmod a+rw /dev/dri/renderD* /dev/dri/card* 2>/dev/null; true'";
+            if let Err(e) = self.exec(open, &[], None, None, Duration::from_secs(20)).await {
+                tracing::warn!(vm = %self.id, "the graphics card can't be opened to the environment's user: {e}");
+            }
+        }
+        Ok(())
     }
 
-    fn qemu_args(&self, cfg: &crate::config::Config, spec: &Spec) -> Result<Vec<String>, String> {
+    /// Whether the running VM was started with the server's graphics card (from QEMU's command line).
+    pub fn has_gpu(&self) -> bool {
+        self.pid().and_then(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok()).is_some_and(|c| String::from_utf8_lossy(&c).contains(GPU_DEVICE))
+    }
+
+    /// `gpu`: the server's render node to share with the VM.
+    fn qemu_args(&self, cfg: &crate::config::Config, spec: &Spec, gpu: Option<&str>) -> Result<Vec<String>, String> {
         let name = self.name();
         let mut a: Vec<String> = Vec::new();
         let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
-        push(&["-name", &format!("{name},process={name}"), "-nodefaults", "-no-user-config", "-display", "none"]);
+        push(&["-name", &format!("{name},process={name}"), "-nodefaults", "-no-user-config"]);
+        match gpu {
+            // rendered on the server's card without a screen: OpenGL (virgl) and Vulkan (Venus) for the VM
+            Some(node) => push(&["-display", &format!("egl-headless,rendernode={node}"), "-device", &format!("{GPU_DEVICE},venus=on,blob=on,hostmem=4G")]),
+            None => push(&["-display", "none"]),
+        }
         match std::env::consts::ARCH {
             "x86_64" => push(&["-machine", &format!("q35,accel={}", cfg.cloud_accel)]),
             "aarch64" => {
@@ -247,7 +310,12 @@ impl Vm {
             }
             other => return Err(format!("cloud environments don't run on {other} servers")),
         }
-        push(&["-cpu", "max", "-smp", &spec.cpus.clamp(1, 64).to_string(), "-m", &spec.memory_mib.clamp(512, 262_144).to_string()]);
+        let memory = spec.memory_mib.clamp(512, 262_144).to_string();
+        push(&["-cpu", "max", "-smp", &spec.cpus.clamp(1, 64).to_string(), "-m", &memory]);
+        if gpu.is_some() {
+            // the card's buffers are shared with the server's renderer: the VM's memory has to be shareable
+            push(&["-object", &format!("memory-backend-memfd,id=mem0,size={memory}M"), "-machine", "memory-backend=mem0"]);
+        }
         push(&["-drive", &format!("file={DISK},if=virtio,format=qcow2,discard=unmap")]);
         push(&["-drive", &format!("file={SEED},if=virtio,format=raw,readonly=on")]);
         if spec.network {

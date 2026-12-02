@@ -334,7 +334,11 @@ pub async fn delete_port(
     let (env, o) = visible(&state, &user, id).await?;
     managed(&o)?;
     let row: Option<(String, i32, i32, String)> =
-        sqlx::query_as("DELETE FROM cloud_ports WHERE id = $1 AND env_id = $2 RETURNING name, port, guest_port, kind").bind(port_id).bind(id).fetch_optional(&state.db).await?;
+        sqlx::query_as("DELETE FROM cloud_ports WHERE id = $1 AND env_id = $2 RETURNING name, port, guest_port, kind")
+            .bind(port_id)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
     let (name, port, guest_port, kind) = row.ok_or(ApiError::NotFound("port"))?;
     let vm = cloud::vm(&state, env.id);
     if vm.pid().is_some() {

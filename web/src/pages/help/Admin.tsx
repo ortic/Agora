@@ -425,6 +425,7 @@ export function CloudAdmin() {
           rows={[
             [<code>AGORA_CLOUD_DIR</code>, 'Where images and disks are kept (./data/cloud). Keep the path short: sockets live in it'],
             [<code>AGORA_CLOUD_ACCEL</code>, 'kvm, tcg (emulation) or kvm:tcg (KVM where it can be used) (kvm)'],
+            [<code>AGORA_CLOUD_GPU</code>, "The server's graphics card, shared with the environments for OpenGL and Vulkan (not CUDA): auto (when Agora's user may use a render node in /dev/dri and QEMU has its OpenGL parts), none, or the render node (auto)"],
             [<><code>AGORA_QEMU</code>, <code>AGORA_QEMU_IMG</code></>, 'The QEMU programs (qemu-system-<architecture>, qemu-img)'],
             [<code>AGORA_CLOUD_PORTS</code>, "The server's ports for the environments' apps, one per folder (8401-8499; empty: none)"],
             [<code>AGORA_CLOUD_PUBLISH</code>, 'How they are reached: tailscale (tailscale serve, HTTPS on the tailnet name), none (127.0.0.1 only) or auto (tailscale with a ts.net base URL)'],

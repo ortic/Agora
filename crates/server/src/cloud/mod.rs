@@ -13,8 +13,8 @@
 //! which connects to them again at start-up).
 
 pub mod auto;
-pub mod files;
 pub mod collect;
+pub mod files;
 pub mod iso;
 pub mod ports;
 pub mod runner;
@@ -548,25 +548,43 @@ impl Target {
         if let Some((guest, address, local)) = self.app.lock().expect("app").clone() {
             let how = if guest == 443 { "HTTPS; a self-signed certificate is fine" } else { "plain HTTP" };
             s.push_str(&format!(
-                " Web apps: what listens on port {guest} in the environment ({how}) is reachable for the user at {address}{}. Serve the app of this \
-                 folder there (a Docker container with `-p {guest}:<its port>`), and give the user that address when it runs. The user can change \
-                 the port in the environment on the environment's page in Agora.",
+                " Web apps: this folder's address for the user is {address}{}. It leads to port {guest} in the environment ({how}). The environment \
+                 is shared with the user's other projects, which may already serve on the same port: before you serve an app, look at list_ports, \
+                 choose a port that is free (not 443), serve there over plain HTTP on all addresses (a Docker container with `-p <port>:<its port>`), \
+                 and point the address at it with set_app_port. Don't ask the user to map a port: add_port does that for one more service. Give the \
+                 user the address once it answers.",
                 if local { " on the server itself (they need an SSH tunnel to it)" } else { "" }
             ));
+        }
+        if self.workspace.vm.has_gpu() {
+            s.push_str(
+                " Graphics: the environment shares the server's graphics card (/dev/dri/renderD128, usable without sudo): OpenGL through virgl and \
+                 Vulkan through Venus, with Mesa (install libgl1-mesa-dri, libegl1 and mesa-vulkan-drivers if they are missing). There is no screen: \
+                 render off-screen (EGL's surfaceless or GBM platform, e.g. `EGL_PLATFORM=surfaceless`; Blender in background mode, Godot with \
+                 `--headless` or a virtual display). It is not an NVIDIA card: no CUDA. A container needs `--device /dev/dri` to use it.",
+            );
         }
         let extra = self.extra_ports.lock().expect("ports").clone();
         if !extra.is_empty() {
             let list: Vec<String> = extra
                 .iter()
                 .map(|(name, kind, guest, at)| {
-                    if kind == "tcp" { format!("{name}: TCP port {guest} in the environment, at {at}") } else { format!("{name}: web app on port {guest}, at {at}") }
+                    if kind == "tcp" {
+                        format!("{name}: TCP port {guest} in the environment, at {at}")
+                    } else {
+                        format!("{name}: web app on port {guest}, at {at}")
+                    }
                 })
                 .collect();
             s.push_str(&format!(
                 " The user also made these ports of the environment reachable{}: {}. What serves them has to listen on all addresses \
                  (0.0.0.0, e.g. MariaDB's `bind-address`), not only 127.0.0.1, and database users must be allowed from other hosts (`'user'@'%'`). \
                  The user adds and removes such ports on the environment's page in Agora.",
-                if extra.iter().any(|e| e.3.contains("127.0.0.1")) { " (on the server itself: they need an SSH tunnel to it)" } else { " (for everyone in the tailnet)" },
+                if extra.iter().any(|e| e.3.contains("127.0.0.1")) {
+                    " (on the server itself: they need an SSH tunnel to it)"
+                } else {
+                    " (for everyone in the tailnet)"
+                },
                 list.join("; ")
             ));
         }
@@ -719,6 +737,10 @@ pub async fn session(state: &AppState, user: &User, project: Option<&crate::rout
         })
         .collect();
     s.tools.splice(0..0, cloud_tools);
+    // with ports for apps on the server, the model maps them itself (never asked about: they change no file and run nothing)
+    if ports::range(&state.config).is_some() {
+        s.tools.extend(ports::tools().into_iter().map(|def| SessionTool { remote_name: def.name.clone(), def, feature: "code", connector: None, approval: "auto".into() }));
+    }
     s.cloud = Some(Arc::new(target));
     Some(s)
 }
@@ -727,7 +749,7 @@ pub async fn session(state: &AppState, user: &User, project: Option<&crate::rout
 /// that. `status` is told when the call waits for them and when it runs.
 pub async fn call(
     state: &AppState,
-    user: Uuid,
+    user: &User,
     chat: Uuid,
     target: &Target,
     tool: &SessionTool,
@@ -740,7 +762,7 @@ pub async fn call(
 ) -> Done {
     let failed = |status: &'static str, msg: &str| Done { content: msg.to_string(), is_error: true, status, media: vec![] };
     // what an administrator withdrew since the answer began isn't run any more
-    let Some(cfg) = policy(state, user).await else {
+    let Some(cfg) = policy(state, user.id).await else {
         return failed("blocked", "Not allowed: the organization doesn't grant cloud environments to the user (any more).");
     };
     if target.shared && !cfg.shared_projects {
@@ -755,13 +777,20 @@ pub async fn call(
             status("running");
         } else {
             status("asking");
-            match crate::mcp::ask(state, user, chat, call_id, cancel).await {
+            match crate::mcp::ask(state, user.id, chat, call_id, cancel).await {
                 Some(true) => status("running"),
                 Some(false) => return failed("denied", "The user declined this action."),
                 None if cancel.is_cancelled() => return failed("error", "Stopped by the user."),
                 None => return failed("timeout", "The user didn't confirm this action in time; it didn't run."),
             }
         }
+    }
+    // the ports are Agora's own to map: nothing runs in the environment for them
+    if ports::TOOLS.contains(&tool.remote_name.as_str()) {
+        return match ports::tool(state, user, target, &tool.remote_name, input).await {
+            Ok(content) => Done { content, is_error: false, status: "ok", media: vec![] },
+            Err(e) => failed("error", &e),
+        };
     }
     // it may have stopped since (for being idle, or someone stopped it)
     if !target.workspace.vm.is_ready() {
@@ -1122,6 +1151,47 @@ mod tests {
         println!("stopped after {:?}", t.elapsed());
         assert!(vm.pid().is_none());
         vm.remove_files().unwrap();
+    }
+
+    /// Boots a real VM with the server's graphics card and looks at what it sees of it. Slow; needs
+    /// QEMU, a cloud image and a render node the user may use:
+    /// `AGORA_TEST_IMAGE=ubuntu.img AGORA_RUNNER_BIN=target/release/agora AGORA_CLOUD_DIR=/tmp/ac cargo test -p agora --lib vm_gpu -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn vm_gpu() {
+        use clap::Parser;
+        use std::time::Duration;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            config: crate::config::Config,
+        }
+        let cfg = Cli::parse_from(["agora"]).config;
+        let id = uuid::Uuid::now_v7();
+        let vm = super::vm::Vm::new(id, cfg.cloud_dir.join("envs").join(id.to_string()));
+        let spec = super::vm::Spec {
+            cpus: 2,
+            memory_mib: 2048,
+            disk_gib: 10,
+            image: std::env::var("AGORA_TEST_IMAGE").unwrap().into(),
+            network: true,
+            hostname: "agora-gpu".into(),
+            forwards: vec![],
+        };
+        vm.start(&cfg, &spec, Duration::from_secs(1200)).await.unwrap_or_else(|e| panic!("{e}\n{}", vm.console_tail(3000)));
+        let run = async |script: &str| {
+            let r = vm.exec(script, &[], None, None, Duration::from_secs(900)).await.unwrap();
+            format!("{}{}", String::from_utf8_lossy(&r.stdout), r.stderr)
+        };
+        let seen = vm.has_gpu();
+        let devices = run("ls -l /dev/dri/ 2>&1; test -r /dev/dri/renderD128 -a -w /dev/dri/renderD128 && echo usable").await;
+        println!("{devices}");
+        // (the first-boot setup installs Mesa; wait for it)
+        println!("{}", run("cloud-init status --wait >/dev/null 2>&1; sudo -n apt-get install -yq mesa-utils vulkan-tools >/dev/null 2>&1; eglinfo -B 2>&1 | grep -iE 'platform|renderer|version' | head -20; vulkaninfo --summary 2>&1 | grep -iE 'deviceName|driverName|deviceType'").await);
+        let _ = vm.stop(Duration::from_secs(20)).await;
+        let _ = vm.remove_files();
+        assert!(seen, "the VM was started without the graphics card");
+        assert!(devices.contains("usable"), "the environment's user can't use the card");
     }
 
     /// `AGORA_TEST_SEED=/path/seed.iso AGORA_TEST_RUNNER=/path/agora cargo test -- --ignored seed_for_manual_boot`

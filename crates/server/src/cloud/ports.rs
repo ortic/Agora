@@ -14,10 +14,13 @@
 
 use std::sync::Arc;
 
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::app::AppState;
+use crate::auth::User;
 use crate::config::Config;
+use crate::llm::ToolDef;
 
 use super::vm::Vm;
 
@@ -249,6 +252,155 @@ pub async fn restore(state: &AppState) {
             publish(state, p.port, p.guest_port, &p.kind).await;
         }
         forward_live(&super::vm(state, env), &ports).await;
+    }
+}
+
+// ---- the model's tools ---------------------------------------------------------------------
+
+/// The tools with which the model sees and maps an environment's ports itself.
+pub const TOOLS: [&str; 3] = ["list_ports", "set_app_port", "add_port"];
+
+pub fn tools() -> Vec<ToolDef> {
+    let def = |name: &str, description: &str, properties: Value, required: &[&str]| ToolDef {
+        name: name.into(),
+        description: description.into(),
+        schema: json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false }),
+    };
+    vec![
+        def(
+            "list_ports",
+            "The ports of the cloud environment that are reachable from outside it, with their addresses: this project's web app, the apps of the \
+             environment's other folders, and its other ports. Call it before you choose a port for an app or a service, so that you don't take one \
+             another project uses.",
+            json!({}),
+            &[],
+        ),
+        def(
+            "set_app_port",
+            "Point this project's web address at the port in the cloud environment its app listens on, and get that address. The environment is \
+             shared by several projects, so choose a port no other one uses (see list_ports) instead of 443. On any port but 443 the app must \
+             speak plain HTTP (Agora adds HTTPS in front) and listen on all addresses (0.0.0.0), as a Docker container published with `-p \
+             <port>:<its port>` does. Takes effect at once.",
+            json!({ "port": { "type": "integer", "description": "The port in the environment the app listens on (1-65535)" } }),
+            &["port"],
+        ),
+        def(
+            "add_port",
+            "Make one more port of the cloud environment reachable from outside it and get its address: a second web app (kind http: plain HTTP \
+             in the environment, HTTPS outside) or a database, cache or other service (kind tcp: passed on as it is). For the project's main web \
+             app use set_app_port instead. What listens there must listen on all addresses (0.0.0.0). Ports are taken away again on the \
+             environment's page in Agora.",
+            json!({
+                "name": { "type": "string", "description": "What it is, in a few words (e.g. `MariaDB of the shop`); up to 40 characters" },
+                "port": { "type": "integer", "description": "The port in the environment (1-65535)" },
+                "kind": { "type": "string", "enum": ["http", "tcp"], "description": "http for a web app (the default), tcp for anything else" }
+            }),
+            &["name", "port"],
+        ),
+    ]
+}
+
+/// Runs one of [`TOOLS`] for an answer working in `target`. `Err`: what the model is told went wrong.
+pub async fn tool(state: &AppState, user: &User, target: &super::Target, name: &str, input: &Value) -> Result<String, String> {
+    let env = target.env.id;
+    let where_ = if local_only(&state.config) { " (on the server itself: the user needs an SSH tunnel to it)" } else { "" };
+    if name == "list_ports" {
+        let mut lines = Vec::new();
+        for p in of_env(state, env).await {
+            let whose = if p.folder == target.folder { "this project's web app".to_string() } else { format!("the web app of the folder {}", p.folder) };
+            lines.push(format!("- port {} in the environment: {whose}, at {}", p.guest_port, address(&state.config, p.port)));
+        }
+        for p in extra_of_env(state, env).await {
+            let at = if p.kind == "tcp" { tcp_address(&state.config, p.port) } else { address(&state.config, p.port) };
+            lines.push(format!("- port {} in the environment: {} ({}), at {at}", p.guest_port, p.folder, p.kind));
+        }
+        if lines.is_empty() {
+            return Ok("No port of the environment is reachable from outside it yet.".into());
+        }
+        return Ok(format!(
+            "Reachable from outside the environment{where_}:\n{}\n\nA folder whose app was never set up still points at port 443, the default: only one \
+             app can listen there, so give this project's app a port of its own with set_app_port.",
+            lines.join("\n")
+        ));
+    }
+    let guest = input["port"].as_i64().filter(|p| (1..=65535).contains(p)).ok_or("`port` is a number between 1 and 65535")? as i32;
+    // as on the environment's page: a project's own environment is its owner's to change
+    if let Some(project) = target.env.project_id {
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT user_id FROM projects WHERE id = $1").bind(project).fetch_optional(&state.db).await.ok().flatten();
+        if owner != Some(user.id) && !user.is_admin() {
+            return Err("Only the project's owner can change the ports of its environment (on the environment's page in Agora, or in a chat of their own).".into());
+        }
+    }
+    let vm = super::vm(state, env);
+    let taken = all_of_env(state, env).await.into_iter().find(|p| p.guest_port == guest && p.folder != target.folder);
+    match name {
+        "set_app_port" => {
+            // 443 is every folder's default, so it says nothing about who uses it
+            if let Some(p) = taken.filter(|_| guest != DEFAULT_GUEST_PORT) {
+                return Err(format!("Port {guest} in the environment already belongs to {} (see list_ports). Choose another port.", p.folder));
+            }
+            let port: Option<Option<i32>> = sqlx::query_scalar("UPDATE cloud_folders SET guest_port = $3 WHERE env_id = $1 AND folder = $2 RETURNING port")
+                .bind(env)
+                .bind(&target.folder)
+                .bind(guest)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| e.to_string())?;
+            let port = port.flatten().ok_or("This folder has no web address: the server has no ports for apps (AGORA_CLOUD_PORTS), or none is left.")?;
+            let p = Port { folder: target.folder.clone(), port, guest_port: guest, kind: "http".into() };
+            forward_live(&vm, std::slice::from_ref(&p)).await;
+            publish(state, port, guest, "http").await;
+            let at = address(&state.config, port);
+            *target.app.lock().expect("app") = Some((guest, at.clone(), local_only(&state.config)));
+            crate::audit::log(state, Some(user), None, "cloud.updated", Some(("cloud_env", env.to_string())), json!({ "folder": target.folder, "guestPort": guest, "by": "chat" }))
+                .await;
+            let how = if guest == DEFAULT_GUEST_PORT { "HTTPS (a self-signed certificate is fine)" } else { "plain HTTP, not HTTPS" };
+            Ok(format!(
+                "{at} now leads to port {guest} in the environment{where_}. The app must listen there on all addresses (0.0.0.0) and speak {how}. \
+                 Check that the address answers before you give it to the user."
+            ))
+        }
+        "add_port" => {
+            let kind = input["kind"].as_str().unwrap_or("http");
+            if !matches!(kind, "tcp" | "http") {
+                return Err("`kind` is http or tcp".into());
+            }
+            let at = |p: &Port| if p.kind == "tcp" { tcp_address(&state.config, p.port) } else { address(&state.config, p.port) };
+            if let Some(p) = &taken {
+                return Ok(format!("Port {guest} in the environment is already reachable ({}, {}), at {}{where_}.", p.folder, p.kind, at(p)));
+            }
+            if let Some((g, address, _)) = target.app.lock().expect("app").clone().filter(|a| a.0 == guest) {
+                return Ok(format!("Port {g} in the environment is already this project's web app, at {address}{where_}."));
+            }
+            let label = input["name"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+            if label.is_empty() || label.chars().count() > 40 {
+                return Err("`name` says what the port is, in up to 40 characters".into());
+            }
+            let n: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_ports WHERE env_id = $1").bind(env).fetch_one(&state.db).await.map_err(|e| e.to_string())?;
+            if n >= MAX_EXTRA {
+                return Err(format!("An environment has at most {MAX_EXTRA} more ports; the user can take some away on the environment's page in Agora."));
+            }
+            let (_, p) = add(state, env, &label, guest, kind).await?;
+            forward_live(&vm, std::slice::from_ref(&p)).await;
+            publish(state, p.port, p.guest_port, &p.kind).await;
+            target.extra_ports.lock().expect("ports").push((label.clone(), p.kind.clone(), guest, at(&p)));
+            crate::audit::log(
+                state,
+                Some(user),
+                None,
+                "cloud.port_added",
+                Some(("cloud_env", env.to_string())),
+                json!({ "name": label, "port": p.port, "guestPort": guest, "kind": p.kind, "by": "chat" }),
+            )
+            .await;
+            let how = if kind == "tcp" {
+                "It is passed on as it is: what listens there must listen on all addresses (0.0.0.0), and a database's users must be allowed from other hosts."
+            } else {
+                "What listens there must speak plain HTTP (not HTTPS) and listen on all addresses (0.0.0.0)."
+            };
+            Ok(format!("Port {guest} in the environment is now reachable at {}{where_}. {how}", at(&p)))
+        }
+        _ => Err(format!("unknown tool {name}")),
     }
 }
 

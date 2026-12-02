@@ -43,6 +43,8 @@ struct HubState {
     seq: u64,
     content: String,
     parts: Vec<Value>,
+    /// what the model is busy with while nothing of it shows yet (thinking, writing out a tool call)
+    activity: Value,
 }
 
 impl Default for Hub {
@@ -56,7 +58,12 @@ impl Hub {
     /// subscriber sees each event exactly once: in its snapshot or in the stream).
     pub fn publish(&self, ev: Value) {
         let mut s = self.state.lock().expect("hub lock");
+        // anything that shows on the page ends the quiet phase
+        if matches!(ev["type"].as_str(), Some("text" | "reasoning" | "part")) {
+            s.activity = Value::Null;
+        }
         match ev["type"].as_str().unwrap_or_default() {
+            "activity" => s.activity = ev["activity"].clone(),
             "text" => s.content.push_str(ev["d"].as_str().unwrap_or_default()),
             "reasoning" => {
                 let d = ev["d"].as_str().unwrap_or_default();
@@ -85,7 +92,7 @@ impl Hub {
     pub fn subscribe(&self) -> (Value, u64, broadcast::Receiver<Arc<(u64, Value)>>) {
         let s = self.state.lock().expect("hub lock");
         let rx = self.tx.subscribe();
-        (json!({ "type": "snapshot", "content": s.content, "parts": s.parts }), s.seq, rx)
+        (json!({ "type": "snapshot", "content": s.content, "parts": s.parts, "activity": s.activity }), s.seq, rx)
     }
 
     pub fn snapshot(&self) -> (String, Vec<Value>) {
@@ -947,7 +954,7 @@ fn reads_only(job: &Job, sources: &[crate::connectors::Linked], mcp: &[crate::mc
         return t.read_only && t.approval == "auto";
     }
     job.desktop.as_ref().and_then(|d| d.find(name)).is_some_and(|t| {
-        t.feature == "code" && matches!(t.remote_name.as_str(), "collect_files" | "list_files" | "read_file" | "search_files" | "command_output")
+        t.feature == "code" && matches!(t.remote_name.as_str(), "collect_files" | "list_files" | "read_file" | "search_files" | "command_output" | "list_ports")
     })
 }
 
@@ -1170,8 +1177,20 @@ async fn run_desktop_tool(
                 hub.publish(part("running", "", None));
             }
             let timeout = session.policy.general.tool_timeout_secs.max(c.config.command_timeout_secs + 60);
-            crate::cloud::call(&job.state, job.user.id, job.chat_id, c, tool, &uid, input, timeout, cancel, |status| hub.publish(part(status, "", None)), &mut progress)
-                .await
+            crate::cloud::call(
+                &job.state,
+                &job.user,
+                job.chat_id,
+                c,
+                tool,
+                &uid,
+                input,
+                timeout,
+                cancel,
+                |status| hub.publish(part(status, "", None)),
+                &mut progress,
+            )
+            .await
         }
         None => {
             hub.publish(part("running", "", None));
@@ -1503,11 +1522,8 @@ const INTERRUPTED: &str = "Interrupted: the server restarted while answering. Se
 
 /// Answers left streaming by a stopped server are marked as interrupted.
 pub async fn recover(state: &AppState) -> anyhow::Result<()> {
-    let n = sqlx::query("UPDATE messages SET status = 'error', error = $1 WHERE status = 'streaming'")
-        .bind(INTERRUPTED)
-        .execute(&state.db)
-        .await?
-        .rows_affected();
+    let n =
+        sqlx::query("UPDATE messages SET status = 'error', error = $1 WHERE status = 'streaming'").bind(INTERRUPTED).execute(&state.db).await?.rows_affected();
     if n > 0 {
         tracing::warn!("{n} answers were interrupted by a restart");
     }

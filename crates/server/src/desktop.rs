@@ -66,7 +66,15 @@ pub struct SlashCommand {
 
 impl Default for GeneralConfig {
     fn default() -> Self {
-        GeneralConfig { max_tool_calls: 60, max_answer_minutes: 0, tool_timeout_secs: 600, subagents: true, max_subagent_tool_calls: 30, commands: vec![], file_commands: true }
+        GeneralConfig {
+            max_tool_calls: 60,
+            max_answer_minutes: 0,
+            tool_timeout_secs: 600,
+            subagents: true,
+            max_subagent_tool_calls: 30,
+            commands: vec![],
+            file_commands: true,
+        }
     }
 }
 

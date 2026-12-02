@@ -379,11 +379,17 @@ export interface Message {
   costUsd: number
   durationMs: number | null
   createdAt: string
+  /** while it streams: what the model is busy with that doesn't show yet */
+  activity?: Activity | null
 }
+
+/** Thinking, or writing out a tool call (`chars` of its input so far). */
+export type Activity = { kind: 'thinking' } | { kind: 'tool'; tool: string; chars: number }
 
 export type StreamEvent =
   | { type: 'start'; userMessage: Message; assistantMessage: Message }
-  | { type: 'snapshot'; content: string; parts: Part[] }
+  | { type: 'snapshot'; content: string; parts: Part[]; activity?: Activity | null }
+  | { type: 'activity'; activity: Activity | null }
   | { type: 'text'; d: string }
   | { type: 'reasoning'; d: string }
   | { type: 'part'; part: Part }

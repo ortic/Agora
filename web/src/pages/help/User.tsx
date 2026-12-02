@@ -190,6 +190,12 @@ export function CloudEnvironment() {
             <b>Web apps:</b> every project's folder has an address of its own, like <code>https://…ts.net:8401/</code>, shown on the environment's page and in the chat. It
             leads to port 443 in the environment (HTTPS; a self-signed certificate is fine), or another port you choose on the page (then plain HTTP). Start the app there,
             or a Docker container with <code>-p 443:&lt;its port&gt;</code>; the model knows the address and tells you. Everyone in your tailnet can open it.
+            The model can also do this itself: it sees which ports are taken, points the project's address at the port its app listens on, and makes further ports
+            (a database, a second app) reachable. Ports are taken away on the environment's page.
+          </li>
+          <li>
+            <b>Graphics:</b> when the server has a graphics card, the environment shares it (OpenGL and Vulkan, without a screen; not CUDA), for rendering with Blender
+            or testing a game. An environment that was running before this was set up gets it at its next restart.
           </li>
           <li>The project's <code>AGENTS.md</code> (or <code>CLAUDE.md</code>) and its notes in <code>.agora/memory.md</code> are given to the model, as in Agora Desktop.</li>
         </ul>

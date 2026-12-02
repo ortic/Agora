@@ -23,8 +23,8 @@ export DEBIAN_FRONTEND=noninteractive
 if [ "$1" = git ]; then
   APT="git ca-certificates"; RPM="git"
 else
-  APT="git ca-certificates curl wget openssh-client build-essential pkg-config make cmake python3 python3-pip python3-venv python-is-python3 nodejs npm ripgrep fd-find jq tree zip unzip xz-utils less vim-tiny procps lsof sqlite3 rsync"
-  RPM="git curl wget openssh-clients gcc gcc-c++ make cmake pkgconf python3 python3-pip nodejs npm ripgrep fd-find jq tree zip unzip xz less vim-minimal procps-ng lsof sqlite rsync tar"
+  APT="git ca-certificates curl wget openssh-client build-essential pkg-config make cmake python3 python3-pip python3-venv python-is-python3 nodejs npm ripgrep fd-find jq tree zip unzip xz-utils less vim-tiny procps lsof sqlite3 rsync libgl1-mesa-dri libegl1 libgles2 mesa-vulkan-drivers"
+  RPM="git curl wget openssh-clients gcc gcc-c++ make cmake pkgconf python3 python3-pip nodejs npm ripgrep fd-find jq tree zip unzip xz less vim-minimal procps-ng lsof sqlite rsync tar mesa-dri-drivers mesa-libEGL mesa-vulkan-drivers"
 fi
 if command -v apt-get >/dev/null; then
   apt-get update -q

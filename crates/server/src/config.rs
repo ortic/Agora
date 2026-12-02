@@ -97,6 +97,12 @@ pub struct Config {
     #[arg(long, env = "AGORA_CLOUD_ACCEL", default_value = "kvm")]
     pub cloud_accel: String,
 
+    /// The server's graphics card for cloud environments (shared with them: OpenGL and Vulkan
+    /// through virtio-gpu, not CUDA): `auto` (when the server has a render node Agora's user may
+    /// use and QEMU can share it), `none`, or the render node (`/dev/dri/renderD128`).
+    #[arg(long, env = "AGORA_CLOUD_GPU", default_value = "auto")]
+    pub cloud_gpu: String,
+
     /// Ports of the server for the cloud environments' apps (`8401-8499`): every project's folder
     /// gets one, which leads to a port in its environment (443 unless changed). Empty: none.
     #[arg(long, env = "AGORA_CLOUD_PORTS", default_value = "8401-8499")]

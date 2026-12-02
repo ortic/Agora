@@ -560,6 +560,9 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
     let mut wrote = false;
     let mut ended = false;
     let mut guard = TextGuard::default();
+    // the tool call the model is writing out (its name, the size of its input so far), and when the page last heard of it
+    let mut writing: Option<(String, usize)> = None;
+    let mut told = std::time::Instant::now();
     loop {
         let line = tokio::select! {
             _ = cancel.cancelled() => {
@@ -591,7 +594,22 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
                     "content_block_start" if e["content_block"]["type"] == "text" && wrote => {
                         hub.publish(json!({ "type": "text", "d": "\n\n" }));
                     }
+                    // a long tool call (a whole file, say) takes minutes to arrive, and thinking may send no text
+                    "content_block_start" if e["content_block"]["type"] == "tool_use" => {
+                        let name = e["content_block"]["name"].as_str().unwrap_or_default();
+                        let name = name.strip_prefix(&format!("mcp__{SERVER}__")).unwrap_or(name).to_string();
+                        hub.publish(json!({ "type": "activity", "activity": { "kind": "tool", "tool": name, "chars": 0 } }));
+                        writing = Some((name, 0));
+                        told = std::time::Instant::now();
+                    }
+                    "content_block_start" if matches!(e["content_block"]["type"].as_str(), Some("thinking" | "redacted_thinking")) => {
+                        hub.publish(json!({ "type": "activity", "activity": { "kind": "thinking" } }));
+                    }
                     "content_block_stop" => {
+                        // a finished call stays announced until it runs (its step) or comes back
+                        if writing.take().is_none() {
+                            hub.publish(json!({ "type": "activity", "activity": null }));
+                        }
                         let d = guard.flush();
                         if !d.is_empty() {
                             hub.publish(json!({ "type": "text", "d": d }));
@@ -623,6 +641,15 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
                                 break;
                             }
                         }
+                        "input_json_delta" => {
+                            if let Some((name, chars)) = writing.as_mut() {
+                                *chars += e["delta"]["partial_json"].as_str().map_or(0, |s| s.chars().count());
+                                if told.elapsed() >= std::time::Duration::from_millis(500) {
+                                    told = std::time::Instant::now();
+                                    hub.publish(json!({ "type": "activity", "activity": { "kind": "tool", "tool": name, "chars": chars } }));
+                                }
+                            }
+                        }
                         "thinking_delta" => {
                             let d = e["delta"]["thinking"].as_str().unwrap_or_default();
                             if !d.is_empty() {
@@ -649,6 +676,9 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
                 }
             }
             "user" => {
+                if main {
+                    hub.publish(json!({ "type": "activity", "activity": null }));
+                }
                 for b in ev["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                     let Some((id, (description, prompt))) = b["tool_use_id"].as_str().and_then(|id| agents.remove(id).map(|a| (id, a))) else { continue };
                     let text = match &b["content"] {
