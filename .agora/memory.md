@@ -24,5 +24,8 @@
   `POST /api/setup` it with t@example.com, and start the server as its own background command.
   /tmp/pw/groupplus.mjs checks the chat list's project groups.
 - Don't `pkill -f 'agora serve'` inside a command line containing that text: it kills the shell.
+- README images: docs/agora-overview.png is a screenshot of `.chart-wrap` on /help/overview (1140 px
+  wide, light); docs/agora-help.pdf is Chromium's `page.pdf` of /help/all (cover set to "Agora: help");
+  screenshots 1400x880 at scale 2. Install `fonts-inter` first, or they render in DejaVu.
 - Pictures check: /tmp/pw/pictures.mjs (server on 8792, DB `agora_img`, mock model /tmp/imgtest/mock_llm.py
   on 18799, mock MCP tool /tmp/imgtest/mcp_img.py returning a PNG; chat id in /tmp/imgtest/chat.id).

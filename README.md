@@ -2,7 +2,8 @@
 
 An internal AI platform for your organization: everyone chats with the models the organization
 allows (Claude, any OpenAI-compatible service, models running on your own hardware), answers can
-draw on your internal wiki, and the organization stays in control: who used what, what it cost,
+draw on your internal wiki and your services' tools, models can work on code in a virtual machine
+on the server (or on people's computers), and the organization stays in control: who used what, what it cost,
 what was searched on the web, and a tamper-evident audit trail of all of it.
 
 Built on the same stack as [WikiCraft](https://github.com/ortic/WikiCraft): a **Rust** backend
@@ -11,7 +12,7 @@ Inspired by [LibreChat](https://github.com/danny-avila/LibreChat) and
 [Open WebUI](https://github.com/open-webui/open-webui), with the focus on what companies need
 when they roll such a tool out.
 
-![A chat in Agora: a local model answers from the team wiki, citing the runbook it found](docs/screenshots/chat.png)
+![A chat in Agora: in a project, the model searches the issue tracker through an MCP server and draws what it found; the cloud environment and the model in the header](docs/screenshots/chat.png)
 
 <sub>Screenshot with demo data. Dark theme: [docs/screenshots/chat-dark.png](docs/screenshots/chat-dark.png)</sub>
 
@@ -26,14 +27,18 @@ when they roll such a tool out.
 - Model picker per chat; Claude's reasoning and local models' `<think>` shown as a collapsible thought process
 - Edit a message or regenerate an answer: each becomes a branch you can flip through (‹ 1 / 2 ›)
 - Answers keep being written when you close the tab; reopen the chat and it picks up the stream; *Stop* at any time
-- Chat list with search, pinning, renaming and automatic titles; per-chat instructions; light and dark theme; works on phones
-- **Projects**: chats that belong together, with instructions and files (text, images, PDFs) the model gets with every message; private, or shared with everyone or with groups (the others start chats of their own in it)
+- Chat list with search, pinning, renaming and automatic titles, grouped by day or project, filtered (active, unread, pinned); chats with an answer being written, an answer not read yet or a tool call waiting for you stand out
+- **Commands** in the message box (`/model`, `/effort`, `/project`, `/server`, `/web`, `/new`, `/retry`, `/export`, …); messages typed while an answer is written are queued and sent after it
+- **`/continue 5h`**: "continue" is sent whenever an answer ends, until then, by the server (also with the browser closed and across restarts), for long unattended work
+- **Pictures**: images returned by tools shown in the chat, `svg` and `mermaid` code blocks drawn
+- Per-chat instructions; light and dark theme; works on phones (an answer stream that breaks off reconnects)
+- **Projects**: chats that belong together, with instructions and files (text, images, PDFs) the model gets with every message; private, or shared with everyone or with groups (the others start chats of their own in it); optionally a cloud environment of its own with the project's repository
 - **Images and PDFs** attached to a message (button, drop or paste), for models that read them
 - Tokens, cost and time under every answer
 
 **Models**
 - **Claude** through the Anthropic Messages API: adaptive thinking, effort levels, prompt caching, server-side fallback on declined requests, Claude's own web search
-- **Claude Code** (`claude -p` on the server) as a model, with Agora's tools only
+- **Claude Code** (`claude -p` on the server) as a model, with Agora's tools only (also in cloud environments); images and PDFs too
 - **Any OpenAI-compatible API**: OpenAI, Azure-style gateways, LiteLLM, OpenRouter, and models in your own network: **Ollama, vLLM, llama.cpp, LM Studio, LocalAI**
 - Model discovery (`/models`), list prices for Claude filled in automatically, your own prices for the rest
 - Access per model: everyone, or selected groups; per-model instructions, default effort, temperature
@@ -71,10 +76,18 @@ when they roll such a tool out.
 - Local accounts, **single sign-on** with OpenID Connect (Microsoft Entra ID, Google, GitLab, Okta, Keycloak, Authentik, …), GitHub, **LDAP / Active Directory** and **SAML 2.0**, several at once, with **group sync** from the identity provider
 - Roles: owner, admin, auditor, member; personal API tokens
 
+**Cloud environments (a VM per person or project on the server)**
+- Models work on code in a **virtual machine on the Agora server** (QEMU, started by Agora itself): with the person's computer off, from the web app or a phone; the *Server* switch in the message box
+- One per person, and one per project that wants a shared one; a folder per project, its repository cloned; usual development tools installed at first boot
+- **Apps being built are reachable**: every folder gets a port of the server (HTTPS on the tailnet name with Tailscale), plus ports for databases and other apps
+- A **terminal** and a **file manager** in the browser; started on first use, stopped when idle, removed after a question to the owner when no longer used
+- Granted by administrators, with sizes, network access, and whether people confirm each command and file change (or let chosen commands run without asking per project)
+- **Every tool call is recorded** (tool activity and audit log), like the desktop app's
+
 **On people's computers (Agora Desktop)**
 - [Agora Desktop](https://github.com/ortic/AgoraDesktop) is a client of this server: models work on **code in dev containers**, drive **a browser**, and use **local connectors** (MCP servers) on the person's computer
 - **Nothing is available until an administrator grants it**: the app itself, code, the browser and each connector, to everyone or to groups; allowed container images, allowed and blocked sites, and whether the person confirms each change
-- **Long work**: a model can hand parts of the work to **sub-agents** with a context of their own (admins can turn that off), calls that only read run at the same time, and a conversation that outgrows the model's context window is **summarized** and goes on; a project's `AGENTS.md` or `CLAUDE.md` and its notes in `.agora/memory.md` are given to the model
+- **Long work** (also in cloud environments): no limit on tool calls unless you set one, a time limit per answer, and a model can hand parts of the work to **sub-agents** with a context of their own (admins can turn that off), calls that only read run at the same time, and a conversation that outgrows the model's context window is **summarized** and goes on; a project's `AGENTS.md` or `CLAUDE.md` and its notes in `.agora/memory.md` are given to the model
 - **Slash commands** for the app are defined by administrators (`/name` stands for a prompt); commands from people's own files can be turned off
 - Devices sign in through the browser (so single sign-on applies), are listed per person and can be signed out by them or by an administrator
 - **Every tool call is recorded**: who, which computer, which tool with which input, how it ended; in the audit log too
@@ -93,7 +106,7 @@ open http://localhost:8790      # the first visit creates the owner account
 Then: **Administration → Models → Connect a provider**, add models, and start chatting.
 **Help** in the web app (bottom left) explains using Agora and, for administrators, setting it up: the
 ways to run models (the Claude API, Claude Code on the server, Ollama or other hardware of your own),
-single sign-on, groups and budgets, web search, audit, Agora Desktop and the server's settings. The
+single sign-on, groups and budgets, web search, audit, MCP servers, Agora Desktop, cloud environments and the server's settings. The
 same as a document: [docs/agora-help.pdf](docs/agora-help.pdf).
 Keep `AGORA_SECRET_KEY` safe and unchanged: it encrypts provider keys and connector tokens.
 
@@ -114,7 +127,9 @@ The binary and its data live in `~/.local/share/agora/`; the running version is 
 after a successful build. Settings are in `~/.config/agora/agora.env` (back it up: it holds
 `AGORA_SECRET_KEY`); logs with `journalctl --user -u agora -f`. With [Tailscale](https://tailscale.com),
 `--install` sets the base URL to the machine's tailnet name; then serve it over HTTPS with
-`tailscale serve --bg --https=443 http://127.0.0.1:8790`.
+`tailscale serve --bg --https=443 http://127.0.0.1:8790`. The unit stops only Agora itself on a
+restart (`KillMode=process`): the cloud environments it started keep running and are picked up
+again.
 
 ## Claude Code as a model
 
@@ -194,6 +209,35 @@ except `PATH`, `HOME`, locale and proxy variables and what you configure; `AGORA
 allows servers at a URL only. For MCP servers on people's own computers, use local connectors
 (Agora Desktop).
 
+## Cloud environments
+
+A virtual machine per person (and per project, when its owner wants one) that Agora runs on its
+own server with QEMU, without libvirt. Models get the same code tools as in Agora Desktop's dev
+containers (commands, files, background jobs, `collect_files`), and the work goes on while the
+person's computer is off. Granted under *Administration → Cloud*; nobody has one until then.
+
+- **The server needs** `qemu-system-x86_64` (or `-aarch64`, then also `AGORA_CLOUD_FIRMWARE`) and
+  `qemu-img` (`apt install qemu-system-x86 qemu-utils`), and `/dev/kvm` for the user Agora runs as
+  (`AGORA_CLOUD_ACCEL=kvm:tcg` emulates without it, slowly). The Docker image doesn't include QEMU:
+  use the systemd setup above, or add QEMU and `--device /dev/kvm` to your own image.
+- **System images**: Ubuntu 26.04 (default) or 24.04, Debian 13, Fedora 44, AlmaLinux 10, Rocky
+  Linux 10, or any cloud image with cloud-init and glibc 2.39 or newer; downloaded once to
+  `AGORA_CLOUD_DIR`. The first boot installs git, compilers, Python, Node.js and the like.
+- **No network between server and machine**: Agora puts its own binary into each one as the
+  runner (seed disk, cloud-init) and talks to it over a serial port.
+- **Folders**: one per project under `/home/agora/projects` (the project's repository cloned into
+  it), and one for chats without a project. `AGENTS.md`/`CLAUDE.md` and `.agora/memory.md` there
+  are given to the model.
+- **App ports**: every folder gets a port from `AGORA_CLOUD_PORTS` that leads to port 443 in the
+  machine (changeable); more ports, also plain TCP for databases, can be added on the
+  environment's page. With a `ts.net` base URL they are published with `tailscale serve` (the user
+  Agora runs as must be Tailscale's operator): HTTPS for the tailnet, no sign-in of Agora's.
+  Otherwise they are on 127.0.0.1 of the server only.
+- **Housekeeping**: idle machines stop (unless kept running, if allowed); after some days without
+  use the owner is asked whether it is still needed, and it is deleted after a grace period.
+- Recorded like the desktop app's tools: *Tool activity* and the audit log (`cloud.*`).
+- Machines run on the replica that started them: with several replicas, run them on one.
+
 ## Configuration
 
 Everything that changes at runtime (models, groups, budgets, web search, retention, knowledge
@@ -210,10 +254,17 @@ sources) is set in the admin UI. The server itself takes flags or environment va
 | `AGORA_SESSION_DAYS` / `AGORA_SESSION_IDLE_MINUTES` | `14` / `0` | session lifetime, idle timeout |
 | `AGORA_CLAUDE_BIN` / `AGORA_CLAUDE_DIR` | `claude` / `./data/claude-code` | Claude Code, for models that answer through it, and where it runs |
 | `AGORA_MCP_STDIO` / `AGORA_MCP_DIR` | `true` / `./data/mcp` | may admins define MCP servers that are programs started on the server; where they run |
+| `AGORA_CLOUD_DIR` | `./data/cloud` | cloud environments' images and disks (keep the path short: sockets live in it) |
+| `AGORA_CLOUD_ACCEL` | `kvm` | `kvm`, `tcg` (emulation) or `kvm:tcg` (KVM where it can be used) |
+| `AGORA_QEMU` / `AGORA_QEMU_IMG` | `qemu-system-<arch>` / `qemu-img` | the QEMU programs |
+| `AGORA_CLOUD_PORTS` | `8401-8499` | the server's ports for apps in cloud environments (empty: none) |
+| `AGORA_CLOUD_PUBLISH` | `auto` | `tailscale`, `none` (127.0.0.1 only) or `auto` (Tailscale with a ts.net base URL) |
+| `AGORA_CLOUD_FIRMWARE` | — | UEFI firmware for cloud environments on ARM |
 | `AGORA_AUTH_PROVIDERS` / `_FILE` | — | single sign-on providers (JSON, below) |
 | `AGORA_DISABLE_PASSWORD_LOGIN` | `false` | SSO only (LDAP still works) |
 | `AGORA_FETCH_ALLOW_PRIVATE` | `false` | let models open private network addresses |
 | `AGORA_MODEL_TIMEOUT_SECS` | `300` | wait for a model's first byte / between chunks |
+| `AGORA_STATIC_DIR` | `./web/dist` | the web app's files, when there is a build (otherwise the copy in the binary) |
 | `AGORA_LOG_FORMAT` | `text` | `json` for log collectors |
 
 ### Single sign-on
@@ -280,7 +331,10 @@ cargo test -p agora                          # unit tests
 
 Commands: `agora serve | migrate | verify-audit | healthcheck`.
 
-Layout: `crates/server` (the binary: `llm/` provider adapters, `chat.rs` answering and tool loop,
-`connectors.rs` knowledge sources, `desktop.rs` the desktop app's policy and tool bridge, `web.rs` search and page reads, `audit.rs`, `usage.rs`,
-`sso/`, `routes/`), `web/` (React app). See [PLAN.md](PLAN.md) for the roadmap and
+Layout: `crates/server` (the binary: `llm/` provider adapters, `chat.rs` and `chat/` answering,
+the tool loop and Claude Code, `connectors.rs` knowledge sources, `mcp.rs` MCP servers,
+`desktop.rs` the desktop app's policy and tool bridge, `cloud/` cloud environments (QEMU, the
+runner inside the machines, their tools and files), `web.rs` search and page reads, `audit.rs`,
+`usage.rs`, `sso/`, `routes/`), `web/` (React app). The tests that boot a real VM (`vm_end_to_end`,
+`vm_files`) are ignored by default; how to run them is in their comments (`crates/server/src/cloud/mod.rs`). See [PLAN.md](PLAN.md) for the roadmap and
 [WORKLOG.md](WORKLOG.md) for what's been done.

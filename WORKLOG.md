@@ -470,6 +470,19 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   tool image, SVG and Mermaid shown in dark mode, script in the SVG didn't run, broken diagram
   stays code. Not checked: a follow-up turn after a kept tool image, real Desktop/cloud tools
 
+### README brought up to date (2026-12-02)
+- README: cloud environments (features, a section with what the server needs, their variables in
+  the configuration table), chat commands, queue, `/continue`, pictures, chat list, `KillMode` in
+  the systemd setup, `AGORA_STATIC_DIR`, the source layout (`cloud/`, `mcp.rs`, `chat/`)
+- Help → Overview chart: cloud environments in the server column (tool calls to them, app ports
+  from people's side); `docs/agora-overview.png` taken from it
+- New screenshots (light and dark) with demo data: a project chat with an MCP tool call, a drawn
+  Mermaid diagram, the Cloud menu in the header; `docs/agora-help.pdf` printed again from
+  `/help/all` (it predated speech, MCP servers and cloud environments)
+- How: a throwaway database, a mock OpenAI-compatible model and a mock stdio MCP server; only
+  `GET /api/cloud` was faked in the browser (no VM here). Scripts in /tmp/readme (not kept)
+- Not checked: the chart in dark mode and in the printed help beyond the first pages
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and
