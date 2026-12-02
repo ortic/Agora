@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Search, Server, Settings,
+  Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
   Shield, SlidersHorizontal, Trash2, X,
 } from 'lucide-react'
 import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api'
@@ -323,21 +323,32 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
           {groups.map(([key, label, items]) => {
             // (a search shows all it finds)
             const collapsed = !q && prefs.collapsed.includes(key)
+            // a project's group: a new chat can be started in it from its heading
+            const projectId = key.startsWith('project:') && key !== 'project:none' ? key.slice('project:'.length) : null
+            const toggle = () =>
+              setPrefs({ ...prefs, collapsed: collapsed ? prefs.collapsed.filter((k) => k !== key) : [...prefs.collapsed, key] })
             return (
               <div key={key}>
                 {label && (
-                  <button
-                    className="chat-group"
-                    aria-expanded={!collapsed}
-                    onClick={() =>
-                      setPrefs({ ...prefs, collapsed: collapsed ? prefs.collapsed.filter((k) => k !== key) : [...prefs.collapsed, key] })
-                    }
-                  >
-                    {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                    <span className="grow">{label}</span>
-                    {collapsed && <Attention items={items} waiting={waiting} />}
+                  <div className="chat-group" onClick={toggle}>
+                    <button className="chat-group-toggle" aria-expanded={!collapsed}>
+                      {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      <span className="grow">{label}</span>
+                      {collapsed && <Attention items={items} waiting={waiting} />}
+                    </button>
+                    {projectId && (
+                      <Link
+                        to={`/?project=${projectId}`}
+                        className="icon-btn new-in-group"
+                        title={`New chat in ${label}`}
+                        aria-label={`New chat in ${label}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <Plus size={13} />
+                      </Link>
+                    )}
                     <span className="count">{items.length}</span>
-                  </button>
+                  </div>
                 )}
                 {!collapsed && items.map((c) => <ChatItem key={c.id} chat={c} waiting={waiting.has(c.id)} showProject={prefs.group !== 'project'} />)}
               </div>
@@ -386,7 +397,10 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
             <Menu size={18} />
             {waiting.size > 0 && <span className="waiting-dot" />}
           </button>
-          <span style={{ fontWeight: 600 }}>{me.organization}</span>
+          <span className="grow" style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{me.organization}</span>
+          <Link to="/" className="icon-btn" title="New chat" aria-label="New chat">
+            <Plus size={19} />
+          </Link>
         </div>
         {children}
       </main>

@@ -338,8 +338,8 @@ export interface ToolPart {
   status: 'asking' | 'running' | 'done' | 'error' | 'denied' | 'blocked' | 'timeout' | 'stopped'
   output?: string
   error?: string | null
-  /** images and PDFs the tool showed the model */
-  media?: { name: string; mediaType: string }[]
+  /** images and PDFs the tool showed the model; images kept to be shown have an id (`/api/attachments/{id}`) */
+  media?: { name: string; mediaType: string; id?: string }[]
 }
 
 /** An image or a PDF sent with a message (base64). */

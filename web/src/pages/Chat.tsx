@@ -304,27 +304,109 @@ export function ChatPage({ me }: { me: Me }) {
   // reading stops with the chat it belongs to
   useEffect(() => stopReading, [id])
 
+  // answers whose stream this page is reading (one reader each)
+  const following = useRef(new Set<string>())
+  // a stream broke off (phones drop connections when the browser goes to the background):
+  // the chat is loaded again and its live answers followed, as soon as the page is visible and online
+  const brokeOff = useRef(false)
+  const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const reconnectTries = useRef(0)
+
   async function run(path: string, body: unknown | undefined, knownId?: string) {
     const target = { current: knownId ?? null }
     if (knownId) setStreamingId(knownId)
     else setStarting(true)
     setError(null)
+    let finished = false
     try {
       await streamEvents(path, body, (ev) => {
-        if (ev.type === 'start') setStarting(false)
+        if (ev.type === 'start') {
+          setStarting(false)
+          following.current.add(ev.assistantMessage.id)
+        }
+        if (ev.type === 'done') finished = true
         applyEvent(ev, target)
       })
+      // closed before the answer was done: the connection was cut
+      if (!finished && target.current) throw new Error('the stream ended early')
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : `The connection broke off: ${e instanceof Error ? e.message : e}`)
+      if (e instanceof ApiError) setError(e.message)
+      else {
+        brokeOff.current = true
+        reconnectTries.current = 0
+        setError(`The connection broke off (${e instanceof Error ? e.message : e}); reconnecting…`)
+        scheduleReconnect(1000)
+      }
     } finally {
+      if (target.current) following.current.delete(target.current)
       setStreamingId(null)
       setStarting(false)
     }
   }
 
   function follow(messageId: string) {
+    if (following.current.has(messageId)) return
+    following.current.add(messageId)
     run(`/messages/${messageId}/stream`, undefined, messageId)
   }
+
+  function scheduleReconnect(ms: number) {
+    if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+    reconnectTimer.current = setTimeout(() => {
+      reconnectTimer.current = null
+      reconnectRef.current()
+    }, ms)
+  }
+
+  async function reconnect() {
+    const chatId = shownId.current
+    if (!brokeOff.current || !chatId) return
+    // in the background or offline: the page's `visibilitychange` / `online` tries again
+    if (document.visibilityState !== 'visible' || !navigator.onLine) return
+    try {
+      const d = await api.get<ChatData>(`/chats/${chatId}`)
+      if (shownId.current !== chatId) return
+      brokeOff.current = false
+      setError(null)
+      // answers being read right now keep their own state
+      setMessages((ms) => ({ ...ms, ...Object.fromEntries(d.messages.filter((m) => !following.current.has(m.id)).map((m) => [m.id, m])) }))
+      setLeafId(d.chat.leafId)
+      for (const live of d.live) follow(live)
+    } catch (e) {
+      if (e instanceof ApiError && e.status < 500) {
+        brokeOff.current = false
+        return setError(e.message)
+      }
+      reconnectTries.current += 1
+      scheduleReconnect(Math.min(30_000, 1000 * 2 ** reconnectTries.current))
+    }
+  }
+  const reconnectRef = useRef(reconnect)
+  reconnectRef.current = reconnect
+
+  useEffect(() => {
+    const wake = () => {
+      if (!brokeOff.current || document.visibilityState !== 'visible') return
+      reconnectTries.current = 0
+      scheduleReconnect(300)
+    }
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener('online', wake)
+    window.addEventListener('focus', wake)
+    window.addEventListener('pageshow', wake)
+    return () => {
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('online', wake)
+      window.removeEventListener('focus', wake)
+      window.removeEventListener('pageshow', wake)
+      if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // another chat: what broke off in the previous one is not reconnected
+  useEffect(() => {
+    brokeOff.current = false
+  }, [id])
 
   async function send(content: string, parentId: string | null, files: AttachmentIn[] = []) {
     if (!model) return setError('No model is available to you yet. Ask an administrator to connect one.')
@@ -813,8 +895,10 @@ function ModelPicker({ models, value, onChange, align }: { models: ModelInfo[]; 
   }, [open])
   return (
     <div className="model-picker" ref={ref}>
-      <button className="btn ghost" onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open}>
-        {value?.name ?? 'No model'} <ChevronDown size={15} />
+      <button className="btn ghost" onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open} title={`Model: ${value?.name ?? 'none'}`}>
+        {/* phones: the icon only (the name is in the tooltip and the menu) */}
+        <Bot size={16} className="show-narrow" />
+        <span className="hide-narrow">{value?.name ?? 'No model'}</span> <ChevronDown size={15} />
       </button>
       {open && (
         <div className={`menu${align === 'right' ? ' right' : ''}`} role="listbox">
@@ -1410,7 +1494,7 @@ export function ToolPartView({ p }: { p: ToolPart }) {
   const builtin = p.feature !== 'connector' && p.feature !== 'mcp'
   const failed = p.status !== 'running' && p.status !== 'done'
   const asking = p.status === 'asking'
-  return (
+  const call = (
     <details className="tool" style={p.agent ? { marginLeft: 18 } : undefined} open={asking || (p.status === 'running' && !!p.output) ? true : undefined}>
       <summary>
         {p.status === 'running' ? <span className="spinner" /> : <Icon size={14} />}
@@ -1442,6 +1526,20 @@ export function ToolPartView({ p }: { p: ToolPart }) {
         ))}
       </div>
     </details>
+  )
+  const shown = p.media?.filter((f) => f.id && f.mediaType.startsWith('image/')) ?? []
+  if (shown.length === 0) return call
+  return (
+    <>
+      {call}
+      <div className="tool-images" style={p.agent ? { marginLeft: 18 } : undefined}>
+        {shown.map((f) => (
+          <a key={f.id} href={`/api/attachments/${f.id}`} target="_blank" rel="noreferrer" title={f.name}>
+            <img src={`/api/attachments/${f.id}`} alt={f.name} loading="lazy" />
+          </a>
+        ))}
+      </div>
+    </>
   )
 }
 

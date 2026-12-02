@@ -140,9 +140,17 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
   font-size: 12px; font-weight: 600; color: var(--text-faint); padding: 12px 8px 4px 4px; border-radius: 6px;
 }
 .chat-group:hover { color: var(--text-soft); }
+.chat-group-toggle {
+  display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; border: 0; padding: 0; background: none; cursor: pointer;
+  text-align: left; font: inherit; color: inherit;
+}
 .chat-group .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-group .count { font-weight: 500; opacity: 0; }
-.chat-group:hover .count, .chat-group:focus-visible .count { opacity: 1; }
+.chat-group:hover .count, .chat-group:focus-within .count { opacity: 1; }
+.chat-group .new-in-group { width: 20px; height: 20px; margin: -4px 0; color: inherit; opacity: 0; }
+.chat-group:hover .new-in-group, .chat-group:focus-within .new-in-group { opacity: 1; }
+.chat-group .new-in-group:hover { color: var(--text); }
+@media (hover: none) { .chat-group .new-in-group { opacity: 1; } }
 .chat-group .spinner { width: 10px; height: 10px; }
 .chat-item {
   display: flex; align-items: center; gap: 4px; border-radius: 8px; padding: 0 4px 0 10px; height: 34px; color: var(--text);
@@ -193,6 +201,7 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
 .project-pick { font-weight: 600; color: var(--text-soft); white-space: nowrap; max-width: 100%; }
 .project-pick.on { color: var(--text); border-color: var(--border); }
 .project-pick .project-name { overflow: hidden; text-overflow: ellipsis; }
+.project-pick svg { flex-shrink: 0; }
 .project-menu { min-width: 0; max-width: 45%; flex-shrink: 1; }
 .menu-item.project-item { padding: 0; align-items: center; gap: 2px; }
 .menu-item.project-item > button { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
@@ -272,6 +281,12 @@ details.tool > summary::-webkit-details-marker { display: none; }
 .code-block .code-head { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px 3px 12px; font-size: 12px; color: var(--text-faint); border-bottom: 1px solid var(--border); }
 .code-block pre { margin: 0; padding: 12px 14px; overflow-x: auto; font-size: 13px; line-height: 1.55; }
 .code-block pre code.hljs { background: transparent; padding: 0; }
+.code-block .picture { padding: 12px; text-align: center; }
+/* SVGs the model writes are drawn for a light page */
+.code-block .picture.light { background: #fff; }
+.code-block .picture img { max-width: 100%; max-height: 640px; height: auto; display: inline-block; vertical-align: top; }
+.tool-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+.tool-images img { max-width: min(100%, 520px); max-height: 360px; border-radius: 8px; border: 1px solid var(--border); display: block; }
 
 .composer-wrap { padding: 0 20px 18px; }
 .composer {
@@ -531,7 +546,8 @@ table.guide-table td { width: 26%; line-height: 1.45; }
 .files td.row-actions { white-space: nowrap; text-align: right; }
 .files td.row-actions .icon-btn { width: 28px; height: 28px; display: inline-grid; place-items: center; }
 .files.drop { outline: 2px dashed var(--accent); outline-offset: 2px; }
-@media (max-width: 600px) { .hide-narrow { display: none; } }
+.show-narrow { display: none; }
+@media (max-width: 600px) { .hide-narrow { display: none; } .show-narrow { display: inline-block; } }
 
 /* ---- the chat's cloud environment, in its header ---- */
 .cloud-menu > button { font-weight: 500; gap: 6px; }
@@ -547,9 +563,14 @@ table.guide-table td { width: 26%; line-height: 1.45; }
 .menu .menu-item.static { cursor: default; align-items: center; }
 .menu .menu-item.static:hover { background: none; }
 .menu-label { font-size: 12px; font-weight: 600; color: var(--text-faint); padding: 8px 10px 2px; }
-/* phones: the cloud menu spans the header instead of hanging off its button */
+/* phones: the menus on the right span the header instead of hanging off their button; the cloud
+   and model buttons are icons, the chat's title (it is in the chat list) gives its room to the project */
 @media (max-width: 600px) {
-  .chat-header { position: relative; }
-  .cloud-menu { position: static; }
-  .menu.cloud { left: 12px; right: 12px; width: auto; }
+  .chat-header { position: relative; gap: 4px; padding: 8px 10px; }
+  .chat-header > .model-picker:not(.project-menu) { position: static; }
+  .chat-header > .model-picker:not(.project-menu) > .btn { padding: 0 8px; gap: 3px; }
+  .chat-header .menu.right { left: 10px; right: 10px; width: auto; min-width: 0; }
+  .chat-header .chat-title { visibility: hidden; min-width: 0; }
+  .project-menu { max-width: none; flex: 0 1 auto; }
+  .project-pick { padding: 0 8px; }
 }

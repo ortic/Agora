@@ -546,6 +546,11 @@ fn system_prompt(job: &Job, tools: bool, sources: &[crate::connectors::Linked], 
         parts.push(s.trim().to_string());
     }
     let mut ctx = format!("Today is {}.", chrono::Utc::now().format("%A, %Y-%m-%d"));
+    ctx.push_str(
+        " The chat shows code blocks marked `svg` and `mermaid` as the picture they draw: when a diagram, chart, sketch or illustration \
+         explains something better than words, draw it that way (a complete, self-contained SVG with a viewBox, drawn for a white \
+         background, no scripts and nothing loaded from elsewhere). Images in Markdown (`![alt](https://…)`) are shown too.",
+    );
     if tools {
         ctx.push_str(" You can search the web and open pages. When you use information from the web, cite the pages as Markdown links.");
     }
@@ -1180,7 +1185,7 @@ async fn run_desktop_tool(
         status => part(status, "", Some(&done.content)),
     };
     if !files.is_empty() {
-        ended["part"]["media"] = json!(files.iter().map(|m| json!({ "name": m.name, "mediaType": m.media_type })).collect::<Vec<_>>());
+        ended["part"]["media"] = kept_media(&job.state, job.assistant_msg, &files).await;
         if job.model.cap("vision") {
             returned.lock().expect("media").insert(call as *const ToolCall as usize, files);
         } else {
@@ -1204,6 +1209,40 @@ async fn run_desktop_tool(
     )
     .await;
     (done.content, done.is_error)
+}
+
+/// The largest image a tool returned that is kept to be shown in the chat.
+const SHOWN_IMAGE_MAX: usize = 10_000_000;
+
+/// The files a tool returned, as its part in the chat names them. Images are kept with the
+/// answer (as its attachments), so the chat can show them; other files are only named.
+async fn kept_media(state: &AppState, message: Uuid, files: &[llm::Media]) -> Value {
+    use base64::Engine;
+    let mut out = Vec::new();
+    for m in files {
+        let mut v = json!({ "name": m.name, "mediaType": m.media_type });
+        if matches!(m.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+            && let Ok(data) = base64::engine::general_purpose::STANDARD.decode(m.data.as_bytes())
+            && data.len() <= SHOWN_IMAGE_MAX
+        {
+            let id = new_id();
+            let saved = sqlx::query("INSERT INTO attachments (id, message_id, name, media_type, size_bytes, data) VALUES ($1, $2, $3, $4, $5, $6)")
+                .bind(id)
+                .bind(message)
+                .bind(&m.name)
+                .bind(&m.media_type)
+                .bind(data.len() as i32)
+                .bind(&data)
+                .execute(&state.db)
+                .await;
+            match saved {
+                Ok(_) => v["id"] = json!(id),
+                Err(e) => tracing::warn!("keeping an image a tool returned: {e}"),
+            }
+        }
+        out.push(v);
+    }
+    Value::Array(out)
 }
 
 /// Runs a tool of one of the organization's MCP servers: asks the person first when the server
@@ -1242,7 +1281,7 @@ async fn run_mcp_tool(job: &Job, hub: &Hub, tool: &crate::mcp::McpTool, call: &T
         s => part(s, "", Some(&text)),
     };
     if !out.media.is_empty() && status == "ok" {
-        ended["part"]["media"] = json!(out.media.iter().map(|m| json!({ "name": m.name, "mediaType": m.media_type })).collect::<Vec<_>>());
+        ended["part"]["media"] = kept_media(state, job.assistant_msg, &out.media).await;
         if job.model.cap("vision") {
             t.media.lock().expect("media").insert(call as *const ToolCall as usize, out.media);
         } else {

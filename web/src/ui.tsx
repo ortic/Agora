@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
-import { Check, Copy, X } from 'lucide-react'
+import { Check, Code, Copy, Image as ImageIcon, X } from 'lucide-react'
 
 export type Theme = 'system' | 'light' | 'dark'
 
@@ -44,18 +44,128 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
   )
 }
 
+/** Code blocks shown as the picture they describe. */
+const DRAWN = ['svg', 'mermaid']
+
 function CodeBlock({ className, children }: { className?: string; children?: ReactNode }) {
   const lang = /language-([\w-]+)/.exec(className ?? '')?.[1]
   const text = textOf(children)
+  const kind = lang === 'svg' || (lang === 'xml' && /^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/.test(text)) ? 'svg' : lang
+  const drawable = !!kind && DRAWN.includes(kind)
+  const [asCode, setAsCode] = useState(false)
+  const [failed, setFailed] = useState(false)
+  // (a diagram still being written may fail; the next version is tried again)
+  useEffect(() => setFailed(false), [text])
+  const picture = drawable && !asCode && !failed
   return (
     <div className="code-block">
       <div className="code-head">
         <span>{lang ?? 'code'}</span>
-        <CopyButton text={text.replace(/\n$/, '')} label="Copy code" />
+        <span className="row" style={{ gap: 2 }}>
+          {drawable && !failed && (
+            <button className="icon-btn" title={asCode ? 'Show the picture' : 'Show the code'} aria-label={asCode ? 'Show the picture' : 'Show the code'} onClick={() => setAsCode(!asCode)}>
+              {asCode ? <ImageIcon size={15} /> : <Code size={15} />}
+            </button>
+          )}
+          <CopyButton text={text.replace(/\n$/, '')} label="Copy code" />
+        </span>
       </div>
+      {picture && kind === 'svg' && <SvgPicture text={text} onFail={() => setFailed(true)} />}
+      {picture && kind === 'mermaid' && <MermaidPicture text={text} onFail={() => setFailed(true)} />}
+      {!picture && (
+        <pre>
+          <code className={className}>{children}</code>
+        </pre>
+      )}
+    </div>
+  )
+}
+
+const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+
+/**
+ * The SVG with a size of its own: as an image, an SVG without width and height is drawn 300×150
+ * or not at all. They come from its viewBox (at most 720 wide, small drawings scaled up to
+ * `minWidth`); Mermaid's `width="100%"` too.
+ */
+function sized(svg: string, minWidth = 0): string {
+  const doc = new DOMParser().parseFromString(svg, 'image/svg+xml')
+  const el = doc.documentElement
+  if (el.nodeName !== 'svg') return svg
+  const box = (el.getAttribute('viewBox') ?? '').split(/[\s,]+/).map(Number)
+  const fixed = (a: string) => /^\d+(\.\d+)?(px)?$/.test(el.getAttribute(a) ?? '')
+  if (box.length === 4 && box[2] > 0 && box[3] > 0 && !(fixed('width') && fixed('height'))) {
+    const w = Math.min(Math.max(box[2], minWidth), 720)
+    el.setAttribute('width', String(w))
+    el.setAttribute('height', String((w * box[3]) / box[2]))
+    el.style.removeProperty('max-width')
+  }
+  return new XMLSerializer().serializeToString(el)
+}
+
+/** An SVG the model wrote. Shown as an image: scripts and links in it don't run, nothing is fetched. */
+function SvgPicture({ text, onFail }: { text: string; onFail: () => void }) {
+  const done = /<\/svg>\s*$/.test(text.trim())
+  // (while it is still being written, the code is shown)
+  if (!done) {
+    return (
       <pre>
-        <code className={className}>{children}</code>
+        <code>{text}</code>
       </pre>
+    )
+  }
+  const url = svgUrl(sized(text, 400))
+  return (
+    <div className="picture light">
+      <a href={url} target="_blank" rel="noreferrer" title="Open in a new tab">
+        <img src={url} alt="Drawing" onError={onFail} />
+      </a>
+    </div>
+  )
+}
+
+let mermaidSeq = 0
+
+function darkTheme() {
+  const t = document.documentElement.getAttribute('data-theme')
+  return t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches
+}
+
+/** A Mermaid diagram: drawn by Mermaid (loaded on first use), shown as an image. */
+function MermaidPicture({ text, onFail }: { text: string; onFail: () => void }) {
+  const [svg, setSvg] = useState<string | null>(null)
+  useEffect(() => {
+    let gone = false
+    // a diagram still being written fails to parse: it is drawn once it stops changing
+    const timer = setTimeout(async () => {
+      try {
+        const mermaid = (await import('mermaid')).default
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: darkTheme() ? 'dark' : 'default',
+          htmlLabels: false,
+          flowchart: { htmlLabels: false },
+          suppressErrorRendering: true,
+        })
+        const out = await mermaid.render(`mermaid-${++mermaidSeq}`, text)
+        if (!gone) setSvg(sized(out.svg))
+      } catch {
+        if (!gone) onFail()
+      }
+    }, 400)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text])
+  if (!svg) return <div className="picture faint" style={{ fontSize: 13 }}>Drawing the diagram…</div>
+  return (
+    <div className="picture">
+      <a href={svgUrl(svg)} target="_blank" rel="noreferrer" title="Open in a new tab">
+        <img src={svgUrl(svg)} alt="Diagram" />
+      </a>
     </div>
   )
 }

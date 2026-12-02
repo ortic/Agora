@@ -436,6 +436,40 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Not covered: the desktop app (no command there); a failing provider is retried every 60 s
   until the deadline
 
+### Chat header on phones
+- Up to 860 px (sidebar hidden) the top bar has a + (New chat) on the right; up to 600 px the model
+  picker is a bot icon (the name in its tooltip and the menu, like the cloud button), the chat's
+  title gives its room to the project picker, and the model and cloud menus span the header
+- Verified in Chromium at 390 px and 1200 px (desktop unchanged); not on a real phone
+
+### Reconnect after a broken answer stream (phones)
+- Chat.tsx: when the stream of an answer fails with a network error (or closes before `done`),
+  the banner says "reconnecting…"; the chat is loaded again and its live answers followed
+  (`/messages/{id}/stream`, which starts with a snapshot) after 1 s, backing off to 30 s, and at
+  once when the page becomes visible, gets focus or goes online. One reader per answer
+  (`following`), so text isn't applied twice
+- Verified in headless Chromium through a TCP proxy that drops all connections mid-answer
+  (with and without emulated offline): the answer completes, no doubled text, banner cleared.
+  Not on a real phone. Not covered: a message whose POST broke off before the server got it
+  (it is not re-sent); file uploads (Files.tsx) don't resume
+
+### Chat list: new chat from a project's group (2026-12-02)
+- Grouped by project, a project's heading shows a + left of the chat count on hover (always on
+  touch screens): it opens `/?project=<id>`, a new chat in that project. The heading is now a
+  div holding the fold button, the + link and the count (a link can't sit inside a button)
+- Verified in headless Chromium (fresh database): + appears on hover, leads to the project's new
+  chat without folding the group; clicking the label or count still folds. Not on a phone
+
+### Pictures in the chat (2026-12-02)
+- Images a tool returns (PNG/JPEG/GIF/WebP up to 10 MB) are kept as attachments of the answer
+  (`kept_media` in chat.rs); the tool part's `media` carries their id, the chat shows thumbnails
+- `svg` code blocks (and `xml` ones holding an SVG) and `mermaid` blocks are drawn as images
+  (data: URL, so scripts in them don't run; sized from the viewBox); toggle picture/code; Mermaid
+  is loaded on first use; a block that can't be drawn stays code. The system prompt says so
+- Verified in headless Chromium (fresh database, mock model + mock MCP tool returning a PNG):
+  tool image, SVG and Mermaid shown in dark mode, script in the SVG didn't run, broken diagram
+  stays code. Not checked: a follow-up turn after a kept tool image, real Desktop/cloud tools
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

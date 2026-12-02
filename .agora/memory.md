@@ -1,0 +1,28 @@
+# Notes for later sessions
+
+- Web: `cd web && npm run build` (tsc + vite). Server: `cargo run -p agora` (needs Postgres at
+  127.0.0.1:55433 agora/agora/agora: `docker run -d --name agora-pg -e POSTGRES_USER=agora
+  -e POSTGRES_PASSWORD=agora -e POSTGRES_DB=agora -p 127.0.0.1:55433:5432 pgvector/pgvector:pg17`)
+  and `AGORA_SECRET_KEY`; it serves `./web/dist` on 8790. A cold debug build takes ~7 min.
+- API calls with curl need the header `x-agora: 1` on writes; first account via `POST /api/setup`.
+- Port 443 in this environment is used by another project's container (tracking-db-web-1).
+- Headless check: Playwright in /tmp/pw; the headless shell doesn't download, launch the full
+  chromium via `executablePath` (~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome).
+  Only `playwright-core` is installed there (import from it). Login: `POST /api/auth/login`;
+  test account t@example.com / testtest123. /tmp/pw/mobilebar.mjs screenshots the chat header.
+- WORKLOG.md gets a section per change (what, how verified, what not).
+- End-to-end without a real model: a mock OpenAI-compatible provider (Python, `/v1/models` +
+  streaming `/v1/chat/completions`), added via `POST /api/admin/providers` (kind `openai`,
+  baseUrl http://127.0.0.1:PORT/v1) and `/api/admin/models` (access `all`). Restart the server
+  with the same `AGORA_SECRET_KEY`, or stored provider keys can't be decrypted.
+- Other sessions may edit this working tree at the same time (uncommitted changes that aren't
+  yours): don't `git stash`/commit everything; for a fresh test DB use another database
+  (`docker exec agora-pg createdb -U agora NAME` + `AGORA_DATABASE_URL`), the `agora` DB has users.
+- Playwright's `setOffline` doesn't cut an open stream; to test a dropped connection put a TCP
+  proxy in front (a broken-stream test script: /tmp/pw/reconnect.mjs, proxy /tmp/mock/proxy.py).
+- The test account no longer logs in on the `agora` DB (2026-12-02): for UI checks make a fresh DB,
+  `POST /api/setup` it with t@example.com, and start the server as its own background command.
+  /tmp/pw/groupplus.mjs checks the chat list's project groups.
+- Don't `pkill -f 'agora serve'` inside a command line containing that text: it kills the shell.
+- Pictures check: /tmp/pw/pictures.mjs (server on 8792, DB `agora_img`, mock model /tmp/imgtest/mock_llm.py
+  on 18799, mock MCP tool /tmp/imgtest/mcp_img.py returning a PNG; chat id in /tmp/imgtest/chat.id).
