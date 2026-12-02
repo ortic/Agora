@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
@@ -178,31 +178,32 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
-/** Markdown as the models write it: GitHub flavour, highlighted code, no raw HTML. */
-export function Markdown({ text }: { text: string }) {
+const REMARK = [remarkGfm]
+const REHYPE: NonNullable<Parameters<typeof ReactMarkdown>[0]['rehypePlugins']> = [[rehypeHighlight, { detect: false, ignoreMissing: true }]]
+const MD_COMPONENTS: NonNullable<Parameters<typeof ReactMarkdown>[0]['components']> = {
+  pre: ({ children }) => {
+    const child = Array.isArray(children) ? children[0] : children
+    const props = (child as { props?: { className?: string; children?: ReactNode } })?.props ?? {}
+    return <CodeBlock className={props.className}>{props.children}</CodeBlock>
+  },
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+}
+
+/** Markdown as the models write it: GitHub flavour, highlighted code, no raw HTML.
+ * Parsed again only when the text changes (a long chat has many of them on the page). */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-        components={{
-          pre: ({ children }) => {
-            const child = Array.isArray(children) ? children[0] : children
-            const props = (child as { props?: { className?: string; children?: ReactNode } })?.props ?? {}
-            return <CodeBlock className={props.className}>{props.children}</CodeBlock>
-          },
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-        }}
-      >
+      <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={MD_COMPONENTS}>
         {text}
       </ReactMarkdown>
     </div>
   )
-}
+})
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   useEffect(() => {

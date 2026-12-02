@@ -29,3 +29,7 @@
   screenshots 1400x880 at scale 2. Install `fonts-inter` first, or they render in DejaVu.
 - Pictures check: /tmp/pw/pictures.mjs (server on 8792, DB `agora_img`, mock model /tmp/imgtest/mock_llm.py
   on 18799, mock MCP tool /tmp/imgtest/mcp_img.py returning a PNG; chat id in /tmp/imgtest/chat.id).
+- Long-chat check: /tmp/pw/longchat.mjs <port> <chat> (load, stream timing via CDP metrics, "Show
+  earlier"); /tmp/perf/gen.py makes a 400-message chat as SQL, /tmp/perf/mock_llm.py streams slowly.
+  Old vs new frontend side by side: two servers with `AGORA_STATIC_DIR` on different ports. A DB copied
+  from another (`createdb -T`) has provider keys of another `AGORA_SECRET_KEY`: null `api_key_enc`.

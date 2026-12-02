@@ -520,3 +520,19 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   answer whose output says "… as bgNNN …" (falls back to the id). Opened, they show `$ command`, the id,
   and what it waits for (waitSecs / until). `collect_files` reads "Gather files <query>" with terms/paths.
 - Verified: `npm run build`; the id regex against both run_command messages. Not checked in a browser.
+
+## Chat: long chats stay fast
+
+- Every streamed piece of text re-rendered every message of the chat and parsed all of their Markdown
+  (with highlighting) again: the cost of a token grew with the chat. Now: `Markdown` is memoized
+  (plugins/components hoisted), `UserMessage`/`AssistantMessage` are `memo` with stable callbacks
+  (latest-ref) and siblings compared by id; stream events are applied in batches (60 ms;
+  `start`/`part`/`done` at once); a chat shows its newest 30 messages, "Show earlier messages" adds 30
+  more (keeping the scroll position, starting at a message of the person); messages before the last 4
+  get `content-visibility: auto`.
+- Verified in headless Chromium, 400-message chat (Markdown, code, tables, 3 tool calls per answer),
+  a 3 KB answer streamed in 8-character pieces: before 4.5 s script, 0.9 s layout, 7 long tasks
+  (longest 957 ms); after 0.3 s script, 22 ms layout, no long tasks. Load 2.0 s → 0.6 s. Stays at the
+  bottom while streaming; "Show earlier" moves nothing on screen. Script: /tmp/pw/longchat.mjs.
+- Not done: the server still sends the whole chat (all branches, tool outputs) in one response;
+  find-in-page only sees the messages shown.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   FileText,
   Globe,
   Mic,
@@ -86,6 +87,13 @@ function saveQueue(chat: string | undefined, q: ChatQueue) {
 }
 
 const ATTACHABLE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf']
+
+/** How long pieces of a streamed answer are gathered before the page shows them. */
+const STREAM_BATCH_MS = 60
+/** Messages of a long chat shown at first (the newest); earlier ones come in steps of this many. */
+const SHOWN_STEP = 30
+/** Messages at the end that always get full layout (the others skip it while off screen). */
+const LIVE_TAIL = 4
 
 function readFile(f: File): Promise<AttachmentIn> {
   return new Promise((resolve, reject) => {
@@ -372,6 +380,15 @@ export function ChatPage({ me }: { me: Me }) {
     else setStarting(true)
     setError(null)
     let finished = false
+    // pieces of text come many times a second: they are applied together, a few times a second
+    // at most, so a long chat isn't drawn again for every one
+    const pending: StreamEvent[] = []
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const flush = () => {
+      if (timer) clearTimeout(timer)
+      timer = null
+      for (const ev of pending.splice(0)) applyEvent(ev, target)
+    }
     try {
       await streamEvents(path, body, (ev) => {
         if (ev.type === 'start') {
@@ -379,8 +396,11 @@ export function ChatPage({ me }: { me: Me }) {
           following.current.add(ev.assistantMessage.id)
         }
         if (ev.type === 'done') finished = true
-        applyEvent(ev, target)
+        pending.push(ev)
+        if (ev.type === 'text' || ev.type === 'reasoning' || ev.type === 'activity') timer ??= setTimeout(flush, STREAM_BATCH_MS)
+        else flush()
       })
+      flush()
       // closed before the answer was done: the connection was cut
       if (!finished && target.current) throw new Error('the stream ended early')
     } catch (e) {
@@ -392,6 +412,7 @@ export function ChatPage({ me }: { me: Me }) {
         scheduleReconnect(1000)
       }
     } finally {
+      flush()
       if (target.current) following.current.delete(target.current)
       setStreamingId(null)
       setStarting(false)
@@ -543,6 +564,37 @@ export function ChatPage({ me }: { me: Me }) {
     const el = threadRef.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [path])
+
+  // a long chat shows its newest messages; earlier ones on request (starting at a message of the person)
+  const [shownCount, setShownCount] = useState(SHOWN_STEP)
+  let hidden = Math.max(0, path.length - shownCount)
+  while (hidden > 0 && path[hidden]?.role !== 'user') hidden--
+  const shown = hidden ? path.slice(hidden) : path
+  // showing earlier messages keeps what is on screen where it was
+  const keepBottom = useRef<number | null>(null)
+  const showEarlier = () => {
+    const el = threadRef.current
+    if (el) keepBottom.current = el.scrollHeight - el.scrollTop
+    setShownCount(path.length - hidden + SHOWN_STEP)
+  }
+  useLayoutEffect(() => {
+    const el = threadRef.current
+    if (el && keepBottom.current !== null) el.scrollTop = el.scrollHeight - keepBottom.current
+    keepBottom.current = null
+  }, [shownCount])
+
+  // the same functions for every render, so messages that didn't change aren't drawn again
+  const latest = useRef({ switchBranch, send, regenerate })
+  latest.current = { switchBranch, send, regenerate }
+  const onSwitch = useCallback((m: Message) => latest.current.switchBranch(m), [])
+  const onEdit = useCallback((m: Message, text: string) => {
+    stick.current = true
+    latest.current.send(text, m.parentId)
+  }, [])
+  const onRegenerate = useCallback((m: Message) => {
+    stick.current = true
+    latest.current.regenerate(m)
+  }, [])
 
   const lastAssistant = [...path].reverse().find((m) => m.role === 'assistant')
   const busy = !!streamingId || starting || lastAssistant?.status === 'streaming'
@@ -841,34 +893,30 @@ export function ChatPage({ me }: { me: Me }) {
             }}
           >
             <div className="thread-inner">
-              {path.map((m) => {
+              {hidden > 0 && (
+                <div className="earlier">
+                  <button className="btn small" onClick={showEarlier}>
+                    <ChevronUp size={14} /> Show earlier messages ({num(hidden)} hidden)
+                  </button>
+                </div>
+              )}
+              {shown.map((m, i) => {
                 const siblings = children[m.parentId ?? 'root']?.filter((s) => s.role === m.role) ?? [m]
+                const settled = i < shown.length - LIVE_TAIL
                 return m.role === 'user' ? (
-                  <UserMessage
-                    key={m.id}
-                    m={m}
-                    siblings={siblings}
-                    onSwitch={switchBranch}
-                    busy={busy}
-                    onEdit={(text) => {
-                      stick.current = true
-                      send(text, m.parentId)
-                    }}
-                  />
+                  <UserMessage key={m.id} m={m} siblings={siblings} onSwitch={onSwitch} busy={busy} onEdit={onEdit} settled={settled} />
                 ) : (
                   <AssistantMessage
                     key={m.id}
                     m={m}
                     modelName={modelList.find((x) => x.id === m.modelId)?.name}
                     siblings={siblings}
-                    onSwitch={switchBranch}
+                    onSwitch={onSwitch}
                     streaming={m.id === streamingId || m.status === 'streaming'}
                     speech={me.speech.output}
                     canRegenerate={!busy && m.id === lastId}
-                    onRegenerate={() => {
-                      stick.current = true
-                      regenerate(m)
-                    }}
+                    onRegenerate={onRegenerate}
+                    settled={settled}
                   />
                 )
               })}
@@ -1374,7 +1422,17 @@ function BranchNav({ m, siblings, onSwitch }: { m: Message; siblings: Message[];
   )
 }
 
-function UserMessage({ m, siblings, onSwitch, onEdit, busy }: { m: Message; siblings: Message[]; onSwitch: (m: Message) => void; onEdit: (t: string) => void; busy: boolean }) {
+/** Props of a message are the same when everything is, the versions beside it compared by id
+ * (that list is made anew for every render). */
+function sameMessageProps<P extends { siblings: Message[] }>(a: P, b: P): boolean {
+  for (const k in a) {
+    if (k === 'siblings') continue
+    if (!Object.is(a[k], b[k])) return false
+  }
+  return a.siblings.length === b.siblings.length && a.siblings.every((s, i) => s.id === b.siblings[i]!.id)
+}
+
+const UserMessage = memo(function UserMessage({ m, siblings, onSwitch, onEdit, busy, settled }: { m: Message; siblings: Message[]; onSwitch: (m: Message) => void; onEdit: (m: Message, t: string) => void; busy: boolean; settled: boolean }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(m.content)
   if (editing) {
@@ -1389,7 +1447,7 @@ function UserMessage({ m, siblings, onSwitch, onEdit, busy }: { m: Message; sibl
               disabled={!text.trim() || busy}
               onClick={() => {
                 setEditing(false)
-                onEdit(text)
+                onEdit(m, text)
               }}
             >
               Send
@@ -1400,7 +1458,7 @@ function UserMessage({ m, siblings, onSwitch, onEdit, busy }: { m: Message; sibl
     )
   }
   return (
-    <div className="msg user">
+    <div className={`msg user${settled ? ' settled' : ''}`}>
       {m.parts.some((p) => p.type === 'attachment') && (
         <div className="row" style={{ flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end', marginBottom: 4 }}>
           {m.parts.map((p) =>
@@ -1426,9 +1484,9 @@ function UserMessage({ m, siblings, onSwitch, onEdit, busy }: { m: Message; sibl
       </div>
     </div>
   )
-}
+}, sameMessageProps)
 
-function AssistantMessage(props: { m: Message; modelName?: string; siblings: Message[]; onSwitch: (m: Message) => void; streaming: boolean; speech: SpeechMode; canRegenerate: boolean; onRegenerate: () => void }) {
+const AssistantMessage = memo(function AssistantMessage(props: { m: Message; modelName?: string; siblings: Message[]; onSwitch: (m: Message) => void; streaming: boolean; speech: SpeechMode; canRegenerate: boolean; onRegenerate: (m: Message) => void; settled: boolean }) {
   const { m, streaming } = props
   const reading = useReading()
   const mine = reading.id === m.id
@@ -1440,7 +1498,7 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
   const waiting = streaming && !m.content && !lastBusy
   const commands = useMemo(() => backgroundCommands(m.parts), [m.parts])
   return (
-    <div className="msg assistant">
+    <div className={`msg assistant${props.settled ? ' settled' : ''}`}>
       <div className="assistant-head" title={m.modelName ?? undefined}>{props.modelName ?? m.modelName ?? 'Assistant'}</div>
       {m.parts.length > 0 && (
         <div className="parts">
@@ -1486,7 +1544,7 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
             )
           )}
           {props.canRegenerate && (
-            <button className="icon-btn" title="Answer again" aria-label="Answer again" onClick={props.onRegenerate}>
+            <button className="icon-btn" title="Answer again" aria-label="Answer again" onClick={() => props.onRegenerate(m)}>
               <RefreshCw size={15} />
             </button>
           )}
@@ -1501,7 +1559,7 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
       )}
     </div>
   )
-}
+}, sameMessageProps)
 
 /** What the model is busy with while nothing of it shows yet. */
 function activityText(a: Activity): string {
