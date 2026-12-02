@@ -174,7 +174,8 @@ browser ── /api (JSON, SSE) ──► agora (axum)
 - [x] P1 The code tools of the desktop app acting in it (same tools and answers), a folder per project (fixed at first use), a repository cloned into it, AGENTS.md and project notes; Server toggle in the web app and in Agora Desktop
 - [x] P1 Feature `cloud` granted like the desktop features (image, size, network, approval, command limit, running at once); approvals in the chat (Allow/Decline)
 - [x] P1 Stopped when idle unless kept running; kept ones come back after a restart; owner asked after weeks without use (in the app), deleted without an answer; all of it audited (`cloud.*`)
-- [x] P1 Projects with an environment of their own, shared by everyone the project is shared with
+- [x] P1 Several environments per person (a number for everyone, another per person; of one person running at once), named, one of them the person's default
+- [x] P1 Sharing per environment (everyone or groups; replaces projects' own environments); a project names its environment, a person theirs for their chats in it, a chat stays where it began or chooses another
 - [ ] P2 Several replicas: environments run on the replica that started them
 - [ ] P2 Reaching a dev server in an environment from the browser (a forwarded port)
 - [ ] P2 Per-environment sizes (an admin changes an existing one), disk snapshots
@@ -195,7 +196,8 @@ browser ── /api (JSON, SSE) ──► agora (axum)
 `chats` · `messages` (tree: `parent_id`; `chats.leaf_id` = current branch) · `usage_events` ·
 `web_events` (searches + fetches) · `audit_events` (hash chain) · desktop: `desktop_features` ·
 `desktop_feature_groups` · `local_connectors` · `local_connector_groups` · `devices` ·
-`device_logins` · `tool_events` · cloud: `cloud_envs` · `cloud_folders`.
+`device_logins` · `tool_events` · cloud: `cloud_envs` · `cloud_env_groups` ·
+`cloud_users` · `cloud_folders` · `cloud_ports`.
 
 ## 6. Security notes
 

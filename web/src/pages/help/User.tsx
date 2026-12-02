@@ -177,7 +177,7 @@ export function CloudEnvironment() {
   return (
     <>
       <p className="muted">
-        A cloud environment is a virtual machine on this server, just yours, in which a model works on code for you: it reads and changes files and runs commands, like Agora
+        A cloud environment is a virtual machine on this server, yours unless you share it, in which a model works on code for you: it reads and changes files and runs commands, like Agora
         Desktop does in a dev container on your computer. It keeps running when your computer is off, so a dev server, a long build or a job can go on without you.
       </p>
       <Section title="Working in it">
@@ -203,7 +203,7 @@ export function CloudEnvironment() {
       <Section title="Keeping it running, and when it stops">
         <ul>
           <li>It stops after a while without use (your organization decides how long); its disk stays, and the next answer that needs it starts it again. What ran in the background ends when it stops.</li>
-          <li>For a dev server or a job that has to go on, tick <b>Keep it running</b> on <Link to="/cloud">its page</Link> (under <b>Settings & usage → Cloud environment</b>). It then also comes back after the server restarts.</li>
+          <li>For a dev server or a job that has to go on, tick <b>Keep it running</b> on <Link to="/cloud">its page</Link> (under <b>Settings & usage → Cloud environments</b>). It then also comes back after the server restarts.</li>
           <li>When it hasn't been used for weeks you are asked on its page whether you still need it. Without an answer it is deleted some days later, with everything in it: push what you want to keep.</li>
           <li>You can stop, start and delete it on its page, see what runs in the background, and read its console output when it doesn't start.</li>
           <li>
@@ -214,10 +214,25 @@ export function CloudEnvironment() {
           <li>When your organization gives environments more processors, memory or disk, yours gets them the next time it starts. While it runs, its page offers <b>Restart now</b> to apply them at once.</li>
         </ul>
       </Section>
-      <Section title="Projects with an environment of their own">
-        <p style={{ marginBottom: 0 }}>
-          The owner of a shared project can give it an environment of its own on the project's page. Everyone the project is shared with then works in the same machine and the same folder, so they see each other's changes and what runs there. Only the owner can keep it running or delete it.
-        </p>
+      <Section title="Several environments">
+        <ul>
+          <li>Your organization decides how many you may have. With more than one allowed, <b>New environment</b> on <Link to="/cloud">the page</Link> makes another; give each a name (the pencil renames it).</li>
+          <li>One of yours is your <b>default</b>: chats work in it unless something else is chosen. <b>Make it my default</b> on another one changes that.</li>
+          <li>
+            A project can name its environment: on the project's page, under <b>On the server</b>, its owner chooses the one its chats work in. In a project someone shares with
+            you, you choose there for your own chats.
+          </li>
+          <li>A chat stays in the environment it began in, so its files stay at hand. The <b>Cloud</b> menu in the chat's header shows which one that is and lets you choose another for this chat.</li>
+        </ul>
+      </Section>
+      <Section title="Sharing an environment">
+        <ul>
+          <li>On its page, under <b>Sharing</b>, you share one of your environments with everyone or with groups you are in. They then see it on their page under <b>Shared with you</b> and can choose it for a chat or a project.</li>
+          <li>Everyone works in the same machine: with the same files, the same folder per project, what runs there, and its SSH key. Share one only with people who may see all of that.</li>
+          <li>The others can start it and work in it. Only you can stop one that is kept running, rename, restart or delete it, open its terminal and files, and change its ports.</li>
+          <li>To have a team work on a project together: share the environment with the group, share the project with it, and choose the environment on the project's page.</li>
+          <li>When you stop sharing, the others' chats go on in their own environments.</li>
+        </ul>
       </Section>
     </>
   )

@@ -155,6 +155,9 @@ export interface ProjectSummary {
   files: number
   /** new chats of the person's start with Server on */
   cloudDefault: boolean
+  /** the cloud environment its chats work in: the project's, and what the person chose instead for their own */
+  envId: string | null
+  myEnvId: string | null
 }
 
 export interface ProjectFile {
@@ -170,6 +173,8 @@ export interface ProjectFile {
 /** What a person chose for their own chats in a project. */
 export interface ProjectPrefs {
   cloudDefault: boolean
+  /** the cloud environment the person's chats in it work in, instead of the project's */
+  envId: string | null
   /** in the cloud environment, without asking: file changes */
   autoFiles: boolean
   /** and commands: none, those beginning like one of autoAllow, or all */
@@ -177,12 +182,10 @@ export interface ProjectPrefs {
   autoAllow: string[]
 }
 
-export interface Project extends Omit<ProjectSummary, 'chats' | 'files' | 'cloudDefault'> {
+export interface Project extends Omit<ProjectSummary, 'chats' | 'files' | 'cloudDefault' | 'myEnvId'> {
   instructions: string
   /** the repository cloned into the project's folder in a cloud environment */
   gitUrl: string | null
-  /** the project has a cloud environment of its own, which everyone it is shared with works in */
-  sharedEnv: boolean
   files: ProjectFile[]
   limits: { files: number; textChars: number; mediaBytes: number }
   prefs: ProjectPrefs
@@ -198,7 +201,7 @@ export interface Chat {
   modelId: string | null
   systemPrompt: string | null
   projectId: string | null
-  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; effort?: string; /** `/continue` is on until then (ISO time) */ continueUntil?: string | null }
+  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; /** the cloud environment the chat works in */ cloudEnv?: string | null; effort?: string; /** `/continue` is on until then (ISO time) */ continueUntil?: string | null }
   leafId: string | null
   pinned: boolean
   createdAt: string
@@ -230,15 +233,18 @@ export interface CloudPart {
   status: 'starting' | 'ready' | 'error'
   detail?: string | null
   envId: string
-  /** the project's own environment */
+  /** the environment's name (answers from before environments had names: none) */
+  name?: string
+  /** someone else's environment, shared with the person: its owner */
   shared: boolean
+  owner?: string | null
   project: string | null
   folder: string
   /** where the folder's web app opens */
   app?: { guestPort: number; address: string; localOnly: boolean } | null
 }
 
-/** A virtual machine on the server, the person's own or a shared project's. */
+/** A virtual machine on the server: one of the person's own, or one someone shares with them. */
 export interface CloudPort {
   id: string
   name: string
@@ -253,10 +259,16 @@ export interface CloudPort {
 
 export interface CloudEnv {
   id: string
-  kind: 'own' | 'project'
-  projectId: string | null
-  projectName: string | null
-  /** may keep it running and delete it */
+  name: string
+  /** the person's own */
+  mine: boolean
+  /** its owner's name */
+  owner: string
+  /** who else works in it */
+  access: 'private' | 'everyone' | 'groups'
+  /** (for who manages it, with access groups) */
+  groupIds?: string[]
+  /** may keep it running, share and delete it */
   manage: boolean
   status: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed'
   detail: string | null
@@ -299,9 +311,6 @@ export interface CloudEnv {
   settingsSize: { cpus: number; memoryMib: number; diskGib: number }
   jobs?: { id: string; command: string }[]
   publicKey?: string | null
-  /** (administrators' list) */
-  user?: string | null
-  projectOwner?: string | null
 }
 
 export interface CloudInfo {
@@ -318,9 +327,31 @@ export interface CloudInfo {
     noticeAfterDays: number
     deleteAfterDays: number
     allowKeepRunning: boolean
-    sharedProjects: boolean
+    /** people may share their environments */
+    sharing: boolean
+    /** how many of one person's may run at once (0: all) */
+    maxRunningPerPerson: number
   }
+  /** how many environments of their own the person may have */
+  maxEnvs: number
+  /** the one their chats work in when nothing else is chosen */
+  defaultEnvId: string | null
+  /** the groups the person can share an environment with */
+  groups: { id: string; name: string }[]
   envs: CloudEnv[]
+}
+
+/**
+ * The environment a chat works in: the first of `wanted` (the chat's, the person's choice for
+ * the project, the project's) the person may work in, else their default. As the server does it.
+ */
+export function chatEnv(info: CloudInfo | undefined, wanted: (string | null | undefined)[]): CloudEnv | undefined {
+  const envs = info?.envs ?? []
+  for (const id of wanted) {
+    const e = id && envs.find((x) => x.id === id)
+    if (e) return e
+  }
+  return envs.find((e) => e.id === info?.defaultEnvId)
 }
 
 /** A tool a model ran on the person's computer through Agora Desktop. */

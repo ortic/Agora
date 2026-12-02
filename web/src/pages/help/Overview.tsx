@@ -39,7 +39,7 @@ export function Chart() {
       <svg viewBox="0 0 1000 716" className="chart" role="img" aria-labelledby="chart-title chart-desc">
         <title id="chart-title">How Agora fits together</title>
         <desc id="chart-desc">
-          People use Agora in a web browser, through the Agora Desktop app or from other programs. All of them talk to the Agora server, which stores everything in PostgreSQL, can run a virtual machine per person or project (a cloud environment) where models work on code, and sends conversations to models: Claude at Anthropic through the API or through Claude Code, Ollama or vLLM on the same server or on another machine, or other hosted services. The server can also use an identity provider, a web search engine and a wiki.
+          People use Agora in a web browser, through the Agora Desktop app or from other programs. All of them talk to the Agora server, which stores everything in PostgreSQL, can run virtual machines for people to work in (a cloud environment) where models work on code, and sends conversations to models: Claude at Anthropic through the API or through Claude Code, Ollama or vLLM on the same server or on another machine, or other hosted services. The server can also use an identity provider, a web search engine and a wiki.
         </desc>
         <defs>
           <marker id="chart-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -72,7 +72,7 @@ export function Chart() {
         <polyline points="500,356 500,372" className="chart-line" />
         <rect x={376} y={440} width={248} height={100} rx={8} className="chart-box inside" />
         <text x={388} y={462} className="chart-title">Cloud environments</text>
-        {['a virtual machine per person or project:', 'code and commands, terminal and files;', "work goes on with the computer off"].map((line, i) => (
+        {['virtual machines, one or more per person:', 'code and commands, terminal and files;', "work goes on with the computer off"].map((line, i) => (
           <text key={line} x={388} y={484 + i * 18} className="chart-sub">{line}</text>
         ))}
 

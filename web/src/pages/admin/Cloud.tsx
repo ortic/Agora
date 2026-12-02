@@ -7,6 +7,8 @@ import { AccessPicker, useGroups, type Group } from './Desktop'
 
 type Access = 'nobody' | 'all' | 'groups'
 type Image = { name: string; url: string }
+/** a person, how many environments they may have (null: as the settings say) and how many they have */
+type Person = { id: string; name: string; email: string; maxEnvs: number | null; envs: number }
 
 interface Feature {
   access: Access
@@ -21,7 +23,7 @@ export function CloudAdmin() {
   const desktop = useQuery({ queryKey: ['admin-desktop'], queryFn: () => api.get<{ features: Record<string, Feature> }>('/admin/desktop') })
   const envs = useQuery({
     queryKey: ['admin-cloud'],
-    queryFn: () => api.get<{ envs: CloudEnv[]; running: number; maxRunning: number; images: Image[] }>('/admin/cloud'),
+    queryFn: () => api.get<{ envs: CloudEnv[]; running: number; maxRunning: number; maxEnvs: number; images: Image[]; people: Person[] }>('/admin/cloud'),
     refetchInterval: (q) => (q.state.data?.envs.some((e) => e.status === 'starting' || e.status === 'stopping') ? 2000 : 15_000),
   })
   const groups = useGroups()
@@ -29,12 +31,13 @@ export function CloudAdmin() {
   return (
     <>
       <p className="muted" style={{ marginTop: 0 }}>
-        A cloud environment is a virtual machine on this server (QEMU, one per person or per shared project) where models work on code like in a dev container on
-        the person's computer, but it keeps running when that computer is off. People turn on <b>Server</b> in the message box, in the web app or in Agora Desktop.
+        A cloud environment is a virtual machine on this server (QEMU) where models work on code like in a dev container on the person's computer, but it keeps running
+        when that computer is off. People have one or, if you allow it, several, and can share theirs with others. People turn on <b>Server</b> in the message box, in the web app or in Agora Desktop.
         Every call is recorded like the desktop app's.
       </p>
       <ErrorText error={desktop.error ?? envs.error} />
       {feature && envs.data && <FeatureForm feature={feature} groups={groups.data ?? []} images={envs.data.images} />}
+      {feature && feature.access !== 'nobody' && envs.data && <PersonLimits people={envs.data.people} maxEnvs={envs.data.maxEnvs} />}
       <h2 style={{ marginTop: 24 }}>Environments</h2>
       {envs.data && (
         <p className="muted" style={{ marginTop: 0 }}>
@@ -49,6 +52,7 @@ export function CloudAdmin() {
             <thead>
               <tr>
                 <th>Whose</th>
+                <th>Name</th>
                 <th>State</th>
                 <th>Size</th>
                 <th>Disk used</th>
@@ -94,6 +98,77 @@ function RestartAll({ envs }: { envs: CloudEnv[] }) {
   )
 }
 
+/** How many environments single people may have, where it differs from the settings. */
+function PersonLimits({ people, maxEnvs }: { people: Person[]; maxEnvs: number }) {
+  const qc = useQueryClient()
+  const [who, setWho] = useState('')
+  const [n, setN] = useState('')
+  const set = useMutation({
+    mutationFn: (b: { id: string; maxEnvs: number | null }) => api.put(`/admin/cloud/users/${b.id}`, { maxEnvs: b.maxEnvs }),
+    onSuccess: () => {
+      setWho('')
+      setN('')
+      qc.invalidateQueries({ queryKey: ['admin-cloud'] })
+      qc.invalidateQueries({ queryKey: ['cloud'] })
+    },
+  })
+  const own = people.filter((p) => p.maxEnvs !== null)
+  return (
+    <>
+      <h2 style={{ marginTop: 24 }}>Per person</h2>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Everyone may have {maxEnvs === 1 ? 'one environment' : `${maxEnvs} environments`}. Give single people another number (0 to 50; with 0 they only work in environments
+        others share with them). Environments someone has beyond a smaller number stay; they can't make more.
+      </p>
+      {own.length > 0 && (
+        <div className="table-wrap" style={{ marginBottom: 10 }}>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>Person</th>
+                <th>May have</th>
+                <th>Has</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {own.map((p) => (
+                <tr key={p.id}>
+                  <td>{p.name} <span className="faint">{p.email}</span></td>
+                  <td>{p.maxEnvs}</td>
+                  <td className="faint">{p.envs}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <button className="btn small ghost" disabled={set.isPending} onClick={() => set.mutate({ id: p.id, maxEnvs: null })} title="As the settings say again">
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <label className="field" style={{ margin: 0, flex: '1 1 240px', maxWidth: 380 }}>
+          <span>Person</span>
+          <select className="input" value={who} onChange={(e) => setWho(e.target.value)}>
+            <option value="">Choose…</option>
+            {people.map((p) => (
+              <option key={p.id} value={p.id}>{p.name} ({p.email})</option>
+            ))}
+          </select>
+        </label>
+        <label className="field" style={{ margin: 0, width: 130 }}>
+          <span>Environments</span>
+          <input className="input" inputMode="numeric" value={n} placeholder={String(maxEnvs)} onChange={(e) => setN(e.target.value.replace(/\D/g, ''))} />
+        </label>
+        <button className="btn" disabled={!who || !n || set.isPending} onClick={() => set.mutate({ id: who, maxEnvs: Number(n) })}>Set</button>
+      </div>
+      <ErrorText error={set.error} />
+    </>
+  )
+}
+
 function EnvRow({ env }: { env: CloudEnv }) {
   const qc = useQueryClient()
   const done = () => qc.invalidateQueries({ queryKey: ['admin-cloud'] })
@@ -105,7 +180,11 @@ function EnvRow({ env }: { env: CloudEnv }) {
   return (
     <tr>
       <td>
-        {env.kind === 'own' ? env.user ?? '(deleted user)' : <>project <b>{env.projectName}</b> <span className="faint">of {env.projectOwner}</span></>}
+        {env.owner || '(deleted user)'}
+      </td>
+      <td>
+        {env.name}
+        {env.access !== 'private' && <span className="badge" style={{ marginLeft: 6 }}>{env.access === 'everyone' ? 'shared with everyone' : 'shared with groups'}</span>}
         {env.keepRunning && <span className="badge accent" style={{ marginLeft: 6 }}>kept running</span>}
         {env.noticeAt && <span className="badge warn" style={{ marginLeft: 6 }} title={env.deleteAt ? `deleted on ${new Date(env.deleteAt).toLocaleDateString()} unless kept` : undefined}>asked whether needed</span>}
       </td>
@@ -163,7 +242,9 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
     noticeAfterDays: text(c.noticeAfterDays, '30'),
     deleteAfterDays: text(c.deleteAfterDays, '14'),
     allowKeepRunning: c.allowKeepRunning !== false,
-    sharedProjects: c.sharedProjects !== false,
+    sharing: c.sharing !== false,
+    maxEnvs: text(c.maxEnvs, '1'),
+    maxRunningPerPerson: text(c.maxRunningPerPerson, '0'),
     maxRunning: text(c.maxRunning, '20'),
   })
   const [dirty, setDirty] = useState(false)
@@ -197,7 +278,9 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
           noticeAfterDays: int(f.noticeAfterDays, 30),
           deleteAfterDays: int(f.deleteAfterDays, 14),
           allowKeepRunning: f.allowKeepRunning,
-          sharedProjects: f.sharedProjects,
+          sharing: f.sharing,
+          maxEnvs: Math.max(1, int(f.maxEnvs, 1)),
+          maxRunningPerPerson: int(f.maxRunningPerPerson, 0),
           maxRunning: int(f.maxRunning, 20),
         },
       }),
@@ -288,6 +371,10 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
             </label>
           </div>
           <div className="two-col">
+            {num('Environments per person', 'maxEnvs', '1: everyone has one. More: people make further ones on their page. Another number for one person is set below.')}
+            {num('Of one person, running at once', 'maxRunningPerPerson', '0: as many as they have.')}
+          </div>
+          <div className="two-col">
             {num('Stop after minutes without use', 'idleStopMinutes', '0: never. Its disk stays; it starts again when it is needed.')}
             {num('Ask whether still needed after days without use', 'noticeAfterDays', '0: never. The owner sees it on the environment’s page.')}
             {num('Delete days after asking, without an answer', 'deleteAfterDays', '0: never. Deleted with its disk and every file in it.')}
@@ -303,7 +390,7 @@ function FeatureForm({ feature, groups, images }: { feature: Feature; groups: Gr
               <input type="checkbox" checked={f.allowKeepRunning} onChange={(e) => set({ allowKeepRunning: e.target.checked })} /> People may keep theirs running while it isn't used
             </label>
             <label className="check">
-              <input type="checkbox" checked={f.sharedProjects} onChange={(e) => set({ sharedProjects: e.target.checked })} /> Projects may have an environment of their own
+              <input type="checkbox" checked={f.sharing} onChange={(e) => set({ sharing: e.target.checked })} /> People may share their environments (with everyone or with groups)
             </label>
           </div>
         </>

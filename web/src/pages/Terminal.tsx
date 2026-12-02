@@ -82,9 +82,9 @@ export default function TerminalPage() {
     <div className="page terminal-page">
       <div className="page-inner" style={{ maxWidth: 1200 }}>
         <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
-          <Link to="/cloud" className="btn ghost"><ChevronLeft size={15} /> Cloud environment</Link>
+          <Link to="/cloud" className="btn ghost"><ChevronLeft size={15} /> Cloud environments</Link>
           <h1 className="grow" style={{ margin: 0, fontSize: 20 }}>
-            Terminal{env?.kind === 'project' && env.projectName ? ` · ${env.projectName}` : ''}
+            Terminal{env ? ` · ${env.name}` : ''}
           </h1>
           <span className={`badge ${state === 'open' ? 'accent' : state === 'connecting' ? 'warn' : ''}`}>{state === 'open' ? 'connected' : state === 'connecting' ? (running ? 'connecting' : 'not running') : 'disconnected'}</span>
           {state === 'closed' && running && (

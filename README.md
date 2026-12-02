@@ -32,7 +32,7 @@ when they roll such a tool out.
 - **`/continue 5h`**: "continue" is sent whenever an answer ends, until then, by the server (also with the browser closed and across restarts), for long unattended work
 - **Pictures**: images returned by tools shown in the chat, `svg` and `mermaid` code blocks drawn
 - Per-chat instructions; light and dark theme; works on phones (an answer stream that breaks off reconnects)
-- **Projects**: chats that belong together, with instructions and files (text, images, PDFs) the model gets with every message; private, or shared with everyone or with groups (the others start chats of their own in it); optionally a cloud environment of its own with the project's repository
+- **Projects**: chats that belong together, with instructions and files (text, images, PDFs) the model gets with every message; private, or shared with everyone or with groups (the others start chats of their own in it); optionally with its repository and the cloud environment its chats work in
 - **Images and PDFs** attached to a message (button, drop or paste), for models that read them
 - Tokens, cost and time under every answer
 
@@ -76,9 +76,11 @@ when they roll such a tool out.
 - Local accounts, **single sign-on** with OpenID Connect (Microsoft Entra ID, Google, GitLab, Okta, Keycloak, Authentik, …), GitHub, **LDAP / Active Directory** and **SAML 2.0**, several at once, with **group sync** from the identity provider
 - Roles: owner, admin, auditor, member; personal API tokens
 
-**Cloud environments (a VM per person or project on the server)**
+**Cloud environments (VMs on the server, one or several per person)**
 - Models work on code in a **virtual machine on the Agora server** (QEMU, started by Agora itself): with the person's computer off, from the web app or a phone; the *Server* switch in the message box
-- One per person, and one per project that wants a shared one; a folder per project, its repository cloned; usual development tools installed at first boot
+- One per person, or as many as administrators allow (for everyone and per person); each has a name, a project names the one its chats work in, and a chat can choose another
+- **Shared per environment**: its owner shares one with everyone or with groups, who then work in the same machine
+- A folder per project, its repository cloned; usual development tools installed at first boot
 - **Apps being built are reachable**: every folder gets a port of the server (HTTPS on the tailnet name with Tailscale), plus ports for databases and other apps
 - A **terminal** and a **file manager** in the browser; started on first use, stopped when idle, removed after a question to the owner when no longer used
 - Granted by administrators, with sizes, network access, and whether people confirm each command and file change (or let chosen commands run without asking per project)

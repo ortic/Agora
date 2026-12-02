@@ -1,11 +1,14 @@
-//! Cloud environments: a virtual machine on the server per person (or per shared project), in
-//! which models work on code like they do in a dev container on the person's computer. It keeps
-//! running when the person's computer is off, so a project can stay up.
+//! Cloud environments: virtual machines on the server in which models work on code like they do
+//! in a dev container on the person's computer. One keeps running when the person's computer is
+//! off, so a project can stay up.
 //!
-//! Who may have one is the `cloud` feature (granted like the desktop app's features). A chat
-//! that runs "on the server" gets the code tools of Agora Desktop, acting in the project's
-//! folder in the environment instead of on the person's computer. The environment is created
-//! at its first use and started when an answer needs it; it stops when it hasn't been used for
+//! Who may have one is the `cloud` feature (granted like the desktop app's features), and how
+//! many is set there for everyone and per person. An environment belongs to the person who made
+//! it; they can share it with everyone or with groups, who then work in it too. A chat that runs
+//! "on the server" gets the code tools of Agora Desktop, acting in the project's folder in an
+//! environment instead of on the person's computer: the one chosen for the chat, else for the
+//! project (by the person, or by its owner), else the person's default. A person's first
+//! environment is created at its first use, and one is started when an answer needs it; it stops when it hasn't been used for
 //! a while unless its owner keeps it running, and when it hasn't been used for weeks its owner
 //! is asked whether it is still needed; unanswered, it is deleted.
 //!
@@ -75,11 +78,18 @@ pub struct CloudConfig {
     pub delete_after_days: u32,
     /// May people keep their environment running while it isn't used?
     pub allow_keep_running: bool,
-    /// May projects have an environment of their own that everyone they are shared with works in?
-    pub shared_projects: bool,
+    /// May people share an environment of theirs with others (everyone, or groups)?
+    pub sharing: bool,
+    /// How many environments a person may have (per person, an administrator can set another number).
+    pub max_envs: u32,
+    /// How many of one person's environments may run at once (0: as many as they have).
+    pub max_running_per_person: u32,
     /// How many environments may run on the server at once.
     pub max_running: u32,
 }
+
+/// The most environments one person can be given.
+pub const MAX_ENVS: u32 = 50;
 
 /// The usual cloud images, for this server's architecture: (name, URL). Only releases whose
 /// glibc runs the runner (the server's own binary, built on a current system) are listed.
@@ -117,7 +127,9 @@ impl Default for CloudConfig {
             notice_after_days: 30,
             delete_after_days: 14,
             allow_keep_running: true,
-            shared_projects: true,
+            sharing: true,
+            max_envs: 1,
+            max_running_per_person: 0,
             max_running: 20,
         }
     }
@@ -142,6 +154,7 @@ impl CloudConfig {
         }
         self.command_timeout_secs = self.command_timeout_secs.clamp(10, 86_400);
         self.max_running = self.max_running.max(1);
+        self.max_envs = self.max_envs.clamp(1, MAX_ENVS);
         Ok(self)
     }
 }
@@ -171,8 +184,11 @@ pub async fn config(state: &AppState) -> CloudConfig {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Env {
     pub id: Uuid,
-    pub user_id: Option<Uuid>,
-    pub project_id: Option<Uuid>,
+    /// its owner
+    pub user_id: Uuid,
+    pub name: String,
+    /// who else works in it: `private` (nobody), `everyone`, `groups`
+    pub access: String,
     pub cpus: i32,
     pub memory_mib: i32,
     pub disk_gib: i32,
@@ -186,53 +202,138 @@ pub struct Env {
     pub last_error: Option<String>,
 }
 
-pub const ENV_COLUMNS: &str = "e.id, e.user_id, e.project_id, e.cpus, e.memory_mib, e.disk_gib, e.image, e.keep_running, e.created_at, e.last_used_at, e.started_at, e.stopped_at, e.notice_at, e.last_error";
+pub const ENV_COLUMNS: &str = "e.id, e.user_id, e.name, e.access, e.cpus, e.memory_mib, e.disk_gib, e.image, e.keep_running, e.created_at, e.last_used_at, e.started_at, e.stopped_at, e.notice_at, e.last_error";
 
 pub async fn load(state: &AppState, id: Uuid) -> Result<Option<Env>, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {ENV_COLUMNS} FROM cloud_envs e WHERE e.id = $1"))).bind(id).fetch_optional(&state.db).await
 }
 
-/// The person's own environment, made with today's settings when they have none yet.
-pub async fn own_env(state: &AppState, user: Uuid, cfg: &CloudConfig) -> Result<Env, sqlx::Error> {
-    get_or_create(state, "user_id", user, cfg).await
+/// The environments a person may work in: their own, and (`$2`: while people may share) those
+/// shared with them.
+pub const USABLE: &str = "(e.user_id = $1 OR ($2 AND (e.access = 'everyone' OR (e.access = 'groups' AND EXISTS (
+    SELECT 1 FROM cloud_env_groups eg JOIN group_members gm ON gm.group_id = eg.group_id WHERE eg.env_id = e.id AND gm.user_id = $1)))))";
+
+/// The environment, when the person may work in it.
+pub async fn usable(state: &AppState, user: Uuid, cfg: &CloudConfig, id: Uuid) -> Option<Env> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {ENV_COLUMNS} FROM cloud_envs e WHERE e.id = $3 AND {USABLE}")))
+        .bind(user)
+        .bind(cfg.sharing)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| tracing::error!("cloud environment: {e}"))
+        .ok()
+        .flatten()
 }
 
-/// A shared project's environment, made when it has none yet.
-pub async fn project_env(state: &AppState, project: Uuid, cfg: &CloudConfig) -> Result<Env, sqlx::Error> {
-    get_or_create(state, "project_id", project, cfg).await
+/// How many environments the person may have: what an administrator set for them, else the settings'.
+pub async fn limit(state: &AppState, user: Uuid, cfg: &CloudConfig) -> u32 {
+    let own: Option<i32> =
+        sqlx::query_scalar("SELECT max_envs FROM cloud_users WHERE user_id = $1").bind(user).fetch_optional(&state.db).await.ok().flatten().flatten();
+    own.map_or(cfg.max_envs, |n| n.clamp(0, MAX_ENVS as i32) as u32)
 }
 
-async fn get_or_create(state: &AppState, column: &'static str, owner: Uuid, cfg: &CloudConfig) -> Result<Env, sqlx::Error> {
-    let find = format!("SELECT {ENV_COLUMNS} FROM cloud_envs e WHERE e.{column} = $1");
-    if let Some(e) = sqlx::query_as::<_, Env>(sqlx::AssertSqlSafe(find.clone())).bind(owner).fetch_optional(&state.db).await? {
-        return Ok(e);
+/// The person's own environments, oldest first.
+pub async fn own_envs(state: &AppState, user: Uuid) -> Result<Vec<Env>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {ENV_COLUMNS} FROM cloud_envs e WHERE e.user_id = $1 ORDER BY e.created_at, e.id")))
+        .bind(user)
+        .fetch_all(&state.db)
+        .await
+}
+
+/// The environment the person's chats work in when nothing else names one: the one they chose
+/// among their own, else their oldest.
+pub async fn default_env(state: &AppState, user: Uuid) -> Result<Option<Env>, sqlx::Error> {
+    let chosen: Option<Uuid> =
+        sqlx::query_scalar("SELECT default_env FROM cloud_users WHERE user_id = $1").bind(user).fetch_optional(&state.db).await?.flatten();
+    let mut own = own_envs(state, user).await?;
+    let at = own.iter().position(|e| Some(e.id) == chosen).unwrap_or(0);
+    Ok((!own.is_empty()).then(|| own.swap_remove(at)))
+}
+
+/// Why the person can't have another environment.
+#[derive(Debug)]
+pub enum CreateError {
+    /// they have as many as they may (that many)
+    Limit(u32),
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for CreateError {
+    fn from(e: sqlx::Error) -> Self {
+        CreateError::Db(e)
+    }
+}
+
+/// A name as people gave it: one line of up to 60 characters.
+pub fn clean_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(60).collect()
+}
+
+/// Makes another environment for the person, with today's settings, while they may have one
+/// more. Without a name it is called "Main" (their first) or "Environment <n>".
+pub async fn create(state: &AppState, user: Uuid, cfg: &CloudConfig, name: &str) -> Result<Env, CreateError> {
+    let most = limit(state, user, cfg).await;
+    let mut tx = state.db.begin().await?;
+    // one at a time per person, so two requests at once can't both be the last one allowed
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 15))").bind(user).execute(&mut *tx).await?;
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM cloud_envs WHERE user_id = $1").bind(user).fetch_all(&mut *tx).await?;
+    if names.len() as u32 >= most {
+        return Err(CreateError::Limit(most));
+    }
+    let mut name = clean_name(name);
+    if name.is_empty() {
+        name = if names.is_empty() {
+            "Main".into()
+        } else {
+            (names.len() + 1..).map(|n| format!("Environment {n}")).find(|n| !names.contains(n)).expect("a free name")
+        };
     }
     let id = new_id();
-    let n = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO cloud_envs (id, {column}, cpus, memory_mib, disk_gib, image) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING"
-    )))
-    .bind(id)
-    .bind(owner)
-    .bind(cfg.cpus as i32)
-    .bind(cfg.memory_mib as i32)
-    .bind(cfg.disk_gib as i32)
-    .bind(&cfg.image)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-    if n == 1 {
-        let target = if column == "user_id" { "user" } else { "project" };
-        crate::audit::log(
-            state,
-            None,
-            None,
-            "cloud.created",
-            Some(("cloud_env", id.to_string())),
-            json!({ target: owner, "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cfg.disk_gib, "image": cfg.image }),
-        )
-        .await;
+    sqlx::query("INSERT INTO cloud_envs (id, user_id, name, cpus, memory_mib, disk_gib, image) VALUES ($1, $2, $3, $4, $5, $6, $7)")
+        .bind(id)
+        .bind(user)
+        .bind(&name)
+        .bind(cfg.cpus as i32)
+        .bind(cfg.memory_mib as i32)
+        .bind(cfg.disk_gib as i32)
+        .bind(&cfg.image)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    crate::audit::log(
+        state,
+        None,
+        None,
+        "cloud.created",
+        Some(("cloud_env", id.to_string())),
+        json!({ "user": user, "name": name, "cpus": cfg.cpus, "memoryMib": cfg.memory_mib, "diskGib": cfg.disk_gib, "image": cfg.image }),
+    )
+    .await;
+    Ok(load(state, id).await?.ok_or(sqlx::Error::RowNotFound)?)
+}
+
+/// Where a chat of the person works: the first of `wanted` (the chat's, the person's choice for
+/// the project, the project's) they may work in, else their default, made when they have none
+/// yet. `None`: they have none and may not have one.
+pub async fn resolve(state: &AppState, user: Uuid, cfg: &CloudConfig, wanted: &[Option<Uuid>]) -> Option<Env> {
+    for id in wanted.iter().flatten() {
+        if let Some(e) = usable(state, user, cfg, *id).await {
+            return Some(e);
+        }
     }
-    sqlx::query_as::<_, Env>(sqlx::AssertSqlSafe(find)).bind(owner).fetch_one(&state.db).await
+    let found = async {
+        if let Some(e) = default_env(state, user).await? {
+            return Ok(Some(e));
+        }
+        match create(state, user, cfg, "").await {
+            Ok(e) => Ok(Some(e)),
+            // (made by another answer meanwhile, or they may have none of their own)
+            Err(CreateError::Limit(_)) => default_env(state, user).await,
+            Err(CreateError::Db(e)) => Err(e),
+        }
+    };
+    found.await.map_err(|e: sqlx::Error| tracing::error!("cloud environment: {e}")).ok().flatten()
 }
 
 /// The VM of an environment (this replica's handle on it).
@@ -295,6 +396,20 @@ async fn start_locked(state: &AppState, vm: &Arc<Vm>, env: &Env, cfg: &CloudConf
         let running = state.cloud.iter().filter(|e| *e.key() != env.id && e.value().pid().is_some()).count();
         if running >= cfg.max_running as usize {
             return Err(format!("the server runs as many environments as it may ({running}); try again later or ask an administrator"));
+        }
+        if cfg.max_running_per_person > 0 {
+            let others: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM cloud_envs WHERE user_id = $1 AND id <> $2")
+                .bind(env.user_id)
+                .bind(env.id)
+                .fetch_all(&state.db)
+                .await
+                .unwrap_or_default();
+            let running = others.iter().filter(|id| state.cloud.get(id).is_some_and(|v| v.pid().is_some())).count();
+            if running >= cfg.max_running_per_person as usize {
+                return Err(format!(
+                    "{running} of its owner's environments run already, as many as one person may have running at once; stop one of them first"
+                ));
+            }
         }
     }
     let image = if vm.disk_exists() || vm.pid().is_some() {
@@ -483,8 +598,8 @@ fn folder_name(project: &str) -> String {
 pub struct Target {
     pub env: Env,
     pub config: CloudConfig,
-    /// the project's own environment (not the person's)
-    pub shared: bool,
+    /// someone else's environment, shared with the person: its owner's name
+    pub shared: Option<String>,
     pub project: Option<String>,
     pub folder: String,
     pub git_url: Option<String>,
@@ -515,10 +630,16 @@ impl Target {
     /// What the model is told about working there.
     pub fn system_note(&self) -> String {
         let info = self.prepared.lock().expect("prepared").clone();
-        let place = match (&self.project, self.shared) {
-            (Some(p), true) => format!("the project \"{}\"'s cloud environment, which everyone the project is shared with works in", clip(p, 200)),
-            (Some(p), false) => format!("the user's cloud environment, in the folder of the project \"{}\"", clip(p, 200)),
-            (None, _) => "the user's cloud environment, in its folder for chats without a project".into(),
+        let name = clip(&self.env.name, 80);
+        let whose = match &self.shared {
+            Some(owner) => {
+                format!("the cloud environment \"{name}\" of {}, which they share with the user and others (who may be working in it too)", clip(owner, 80))
+            }
+            None => format!("the user's cloud environment \"{name}\""),
+        };
+        let place = match &self.project {
+            Some(p) => format!("{whose}, in the folder of the project \"{}\"", clip(p, 200)),
+            None => format!("{whose}, in its folder for chats without a project"),
         };
         let system = image_name(&self.env.image).map(|n| format!(" ({n})")).unwrap_or_default();
         let mut s = format!(
@@ -549,7 +670,7 @@ impl Target {
             let how = if guest == 443 { "HTTPS; a self-signed certificate is fine" } else { "plain HTTP" };
             s.push_str(&format!(
                 " Web apps: this folder's address for the user is {address}{}. It leads to port {guest} in the environment ({how}). The environment \
-                 is shared with the user's other projects, which may already serve on the same port: before you serve an app, look at list_ports, \
+                 also holds other projects, which may already serve on the same port: before you serve an app, look at list_ports, \
                  choose a port that is free (not 443), serve there over plain HTTP on all addresses (a Docker container with `-p <port>:<its port>`), \
                  and point the address at it with set_app_port. Don't ask the user to map a port: add_port does that for one more service. Give the \
                  user the address once it answers.",
@@ -626,8 +747,8 @@ impl Target {
         let part = |status: &str, detail: Option<&str>| {
             let app = self.app.lock().expect("app").clone();
             json!({ "type": "part", "part": {
-                "type": "cloud", "id": id, "status": status, "detail": detail, "envId": self.env.id,
-                "shared": self.shared, "project": self.project, "folder": self.workspace.root,
+                "type": "cloud", "id": id, "status": status, "detail": detail, "envId": self.env.id, "name": self.env.name,
+                "shared": self.shared.is_some(), "owner": self.shared, "project": self.project, "folder": self.workspace.root,
                 "app": app.map(|(guest, address, local)| json!({ "guestPort": guest, "address": address, "localOnly": local })) } })
         };
         let vm = self.workspace.vm.clone();
@@ -686,7 +807,7 @@ impl Target {
 
 impl std::fmt::Debug for Target {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Target").field("env", &self.env.id).field("shared", &self.shared).field("folder", &self.folder).finish()
+        f.debug_struct("Target").field("env", &self.env.id).field("shared", &self.shared.is_some()).field("folder", &self.folder).finish()
     }
 }
 
@@ -694,21 +815,29 @@ fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { s.chars().take(max).collect::<String>() + "…" }
 }
 
-/// Gives an answer the code tools in a cloud environment: the person's own, or for a project
-/// with an environment of its own, the project's. `desktop`: the tools of their desktop app,
-/// if the request came from it (its code tools give way). `None` when they may not have one.
-pub async fn session(state: &AppState, user: &User, project: Option<&crate::routes::projects::Context>, desktop: Option<Session>) -> Option<Session> {
+/// Gives an answer the code tools in a cloud environment: the one chosen for the chat
+/// (`chosen`), else for its project, else the person's default (see [`resolve`]). `desktop`: the
+/// tools of their desktop app, if the request came from it (its code tools give way). `None`
+/// when they may not have one.
+pub async fn session(
+    state: &AppState,
+    user: &User,
+    project: Option<&crate::routes::projects::Context>,
+    desktop: Option<Session>,
+    chosen: Option<Uuid>,
+) -> Option<Session> {
     let cfg = policy(state, user.id).await?;
-    let shared = project.filter(|p| p.shared_env && cfg.shared_projects);
-    let env = match shared {
-        Some(p) => project_env(state, p.id, &cfg).await,
-        None => own_env(state, user.id, &cfg).await,
+    let env = resolve(state, user.id, &cfg, &[chosen, project.and_then(|p| p.prefs.env_id), project.and_then(|p| p.env_id)]).await?;
+    let shared = if env.user_id == user.id {
+        None
+    } else {
+        let owner: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id = $1").bind(env.user_id).fetch_optional(&state.db).await.ok().flatten();
+        Some(owner.unwrap_or_else(|| "someone else".into()))
     };
-    let env = env.map_err(|e| tracing::error!("cloud environment: {e}")).ok()?;
     let folder = folder(state, env.id, project.map(|p| (p.id, p.name.as_str()))).await.map_err(|e| tracing::error!("cloud folder: {e}")).ok()?;
     let target = Target {
         workspace: tools::Workspace { vm: vm(state, env.id), root: format!("{}/{folder}", seed::PROJECTS) },
-        shared: shared.is_some(),
+        shared,
         project: project.map(|p| p.name.clone()),
         git_url: project.and_then(|p| p.git_url.clone()),
         auto: project.map(|p| p.prefs.auto.clone()).unwrap_or_default(),
@@ -739,7 +868,13 @@ pub async fn session(state: &AppState, user: &User, project: Option<&crate::rout
     s.tools.splice(0..0, cloud_tools);
     // with ports for apps on the server, the model maps them itself (never asked about: they change no file and run nothing)
     if ports::range(&state.config).is_some() {
-        s.tools.extend(ports::tools().into_iter().map(|def| SessionTool { remote_name: def.name.clone(), def, feature: "code", connector: None, approval: "auto".into() }));
+        s.tools.extend(ports::tools().into_iter().map(|def| SessionTool {
+            remote_name: def.name.clone(),
+            def,
+            feature: "code",
+            connector: None,
+            approval: "auto".into(),
+        }));
     }
     s.cloud = Some(Arc::new(target));
     Some(s)
@@ -765,8 +900,8 @@ pub async fn call(
     let Some(cfg) = policy(state, user.id).await else {
         return failed("blocked", "Not allowed: the organization doesn't grant cloud environments to the user (any more).");
     };
-    if target.shared && !cfg.shared_projects {
-        return failed("blocked", "Not allowed: projects can't have environments of their own any more.");
+    if target.shared.is_some() && usable(state, user.id, &cfg, target.env.id).await.is_none() {
+        return failed("blocked", "Not allowed: this environment isn't shared with the user any more.");
     }
     if let Some(e) = target.error() {
         return failed("error", &format!("The cloud environment isn't available: {e}."));
@@ -865,7 +1000,7 @@ async fn tend(state: &AppState) -> anyhow::Result<()> {
                         None,
                         "cloud.deleted",
                         Some(("cloud_env", env.id.to_string())),
-                        json!({ "reason": "unused", "user": env.user_id, "project": env.project_id, "lastUsedAt": env.last_used_at, "noticeAt": at }),
+                        json!({ "reason": "unused", "user": env.user_id, "name": env.name, "lastUsedAt": env.last_used_at, "noticeAt": at }),
                     )
                     .await;
                 }
@@ -881,7 +1016,7 @@ async fn tend(state: &AppState) -> anyhow::Result<()> {
                 None,
                 "cloud.notice",
                 Some(("cloud_env", env.id.to_string())),
-                json!({ "user": env.user_id, "project": env.project_id, "lastUsedAt": env.last_used_at, "deleteAfterDays": cfg.delete_after_days }),
+                json!({ "user": env.user_id, "name": env.name, "lastUsedAt": env.last_used_at, "deleteAfterDays": cfg.delete_after_days }),
             )
             .await;
         }
@@ -938,6 +1073,10 @@ mod tests {
         assert!(bad.clean().is_err());
         let c = super::CloudConfig { image: " /srv/img.qcow2 ".into(), image_sha256: "A".repeat(64), max_running: 0, ..Default::default() }.clean().unwrap();
         assert_eq!((c.image.as_str(), c.image_sha256.as_str(), c.max_running), ("/srv/img.qcow2", "a".repeat(64).as_str(), 1));
+        // one person has at least one environment and no more than can be given
+        assert_eq!(super::CloudConfig { max_envs: 0, ..Default::default() }.clean().unwrap().max_envs, 1);
+        assert_eq!(super::CloudConfig { max_envs: 999, ..Default::default() }.clean().unwrap().max_envs, super::MAX_ENVS);
+        assert_eq!(super::clean_name("  my \n  box "), "my box");
     }
     /// Boots a real VM and uses the file manager in it, and a plain TCP port forwarded into it
     /// (as for a database). Slow; needs QEMU and a cloud image, like `vm_end_to_end`:

@@ -70,6 +70,7 @@ pub fn api() -> Router<AppState> {
         .route("/cloud/envs/{id}/terminal", get(cloud::terminal))
         .route("/admin/cloud", get(cloud::admin_list))
         .route("/admin/cloud/restart", post(cloud::admin_restart))
+        .route("/admin/cloud/users/{id}", axum::routing::put(cloud::admin_set_limit))
         .route("/projects", get(projects::list).post(projects::create))
         .route("/projects/{id}", get(projects::get).patch(projects::update).delete(projects::delete))
         .route("/projects/{id}/prefs", axum::routing::put(projects::set_prefs))

@@ -126,22 +126,25 @@ function CloudSummary() {
   const cloud = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
   const d = cloud.data
   if (!d || (!d.available && d.envs.length === 0)) return null
-  const own = d.envs.find((e) => e.kind === 'own')
-  const shared = d.envs.length - (own ? 1 : 0)
+  const mine = d.envs.filter((e) => e.mine)
+  const own = mine.find((e) => e.id === d.defaultEnvId) ?? mine[0]
+  const more = mine.length - (own ? 1 : 0)
+  const shared = d.envs.length - mine.length
   return (
     <>
-      <h2>Cloud environment</h2>
+      <h2>Cloud environments</h2>
       <Link to="/cloud" className="card row" style={{ gap: 10, alignItems: 'center', color: 'inherit', textDecoration: 'none', marginBottom: 16 }}>
         <Server size={18} />
         <div className="grow">
           {own ? (
             <>
-              <b>Your environment</b> <StatusBadge env={own} />
+              <b>{own.name}</b> <StatusBadge env={own} />
               {own.restartToApply && <span className="badge warn" style={{ marginLeft: 6 }}>restart to apply new size</span>}
               {own.noticeAt && <span className="badge warn" style={{ marginLeft: 6 }}>is it still needed?</span>}
               <div className="faint" style={{ fontSize: 13 }}>
                 {own.cpus} processors · {gib(own.memoryMib * 1024 ** 2)} memory · {gib(own.diskUsedBytes)} of {own.diskGib} GiB used
-                {shared > 0 && ` · ${shared === 1 ? 'one project environment' : `${shared} project environments`}`}
+                {more > 0 && ` · ${more} more of yours`}
+                {shared > 0 && ` · ${shared} shared with you`}
               </div>
             </>
           ) : (
@@ -149,7 +152,7 @@ function CloudSummary() {
               <b>No environment yet</b>
               <div className="faint" style={{ fontSize: 13 }}>
                 It is made the first time a chat works on the server (Server in the message box).
-                {shared > 0 && ` ${shared === 1 ? 'One project environment' : `${shared} project environments`}.`}
+                {shared > 0 && ` ${shared} shared with you.`}
               </div>
             </>
           )}

@@ -40,10 +40,10 @@ struct Row {
     updated_at: chrono::DateTime<chrono::Utc>,
     owner: String,
     git_url: Option<String>,
-    shared_env: bool,
+    env_id: Option<Uuid>,
 }
 
-const COLUMNS: &str = "p.id, p.user_id, p.name, p.description, p.instructions, p.access, p.updated_at, u.name AS owner, p.git_url, p.shared_env";
+const COLUMNS: &str = "p.id, p.user_id, p.name, p.description, p.instructions, p.access, p.updated_at, u.name AS owner, p.git_url, p.env_id";
 
 async fn visible(state: &AppState, user: &User, id: Uuid) -> ApiResult<Row> {
     sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM projects p JOIN users u ON u.id = p.user_id WHERE p.id = $2 AND {VISIBLE}")))
@@ -73,28 +73,43 @@ pub async fn can_use(state: &AppState, user: &User, id: Uuid) -> ApiResult<()> {
 pub struct Prefs {
     /// new chats start with Server on (their cloud environment)
     pub cloud_default: bool,
+    /// the cloud environment their chats in it work in, instead of the project's
+    pub env_id: Option<Uuid>,
     /// what runs in the cloud environment without asking them first
     pub auto: crate::cloud::auto::Auto,
+}
+
+/// An environment named for a project (`""`: none): one the person may work in.
+async fn chosen_env(state: &AppState, user: &User, id: &str) -> ApiResult<Option<Uuid>> {
+    if id.trim().is_empty() {
+        return Ok(None);
+    }
+    let id: Uuid = id.trim().parse().map_err(|_| ApiError::bad("choose one of your environments"))?;
+    let cfg = crate::cloud::config(state).await;
+    crate::cloud::usable(state, user.id, &cfg, id)
+        .await
+        .map(|e| Some(e.id))
+        .ok_or_else(|| ApiError::bad("choose an environment of yours or one shared with you"))
 }
 
 impl Prefs {
     fn json(&self) -> Value {
         json!({
-            "cloudDefault": self.cloud_default, "autoFiles": self.auto.files,
+            "cloudDefault": self.cloud_default, "envId": self.env_id, "autoFiles": self.auto.files,
             "autoCommands": if self.auto.commands.is_empty() { "none" } else { self.auto.commands.as_str() }, "autoAllow": self.auto.allow,
         })
     }
 }
 
 async fn prefs(state: &AppState, user: Uuid, project: Uuid) -> Result<Prefs, sqlx::Error> {
-    let row: Option<(bool, bool, String, Vec<String>)> =
-        sqlx::query_as("SELECT cloud_default, auto_files, auto_commands, auto_allow FROM project_prefs WHERE project_id = $1 AND user_id = $2")
+    let row: Option<(bool, bool, String, Vec<String>, Option<Uuid>)> =
+        sqlx::query_as("SELECT cloud_default, auto_files, auto_commands, auto_allow, env_id FROM project_prefs WHERE project_id = $1 AND user_id = $2")
             .bind(project)
             .bind(user)
             .fetch_optional(&state.db)
             .await?;
     Ok(row
-        .map(|(cloud_default, files, commands, allow)| Prefs { cloud_default, auto: crate::cloud::auto::Auto { files, commands, allow } })
+        .map(|(cloud_default, files, commands, allow, env_id)| Prefs { cloud_default, env_id, auto: crate::cloud::auto::Auto { files, commands, allow } })
         .unwrap_or_default())
 }
 
@@ -102,6 +117,8 @@ async fn prefs(state: &AppState, user: Uuid, project: Uuid) -> Result<Prefs, sql
 #[serde(rename_all = "camelCase")]
 pub struct PrefsIn {
     cloud_default: Option<bool>,
+    /// the environment their chats in the project work in (`""`: the project's, or their default)
+    env_id: Option<String>,
     auto_files: Option<bool>,
     auto_commands: Option<String>,
     auto_allow: Option<Vec<String>>,
@@ -120,6 +137,9 @@ pub async fn set_prefs(
     let mut now = prefs(&state, user.id, id).await?;
     if let Some(b) = req.cloud_default {
         now.cloud_default = b;
+    }
+    if let Some(e) = &req.env_id {
+        now.env_id = chosen_env(&state, &user, e).await?;
     }
     if let Some(b) = req.auto_files {
         now.auto.files = b;
@@ -140,9 +160,9 @@ pub async fn set_prefs(
         now.auto.commands = "none".into();
     }
     sqlx::query(
-        "INSERT INTO project_prefs (project_id, user_id, cloud_default, auto_files, auto_commands, auto_allow) VALUES ($1, $2, $3, $4, $5, $6)
+        "INSERT INTO project_prefs (project_id, user_id, cloud_default, auto_files, auto_commands, auto_allow, env_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (project_id, user_id) DO UPDATE
-            SET cloud_default = $3, auto_files = $4, auto_commands = $5, auto_allow = $6, updated_at = now()",
+            SET cloud_default = $3, auto_files = $4, auto_commands = $5, auto_allow = $6, env_id = $7, updated_at = now()",
     )
     .bind(id)
     .bind(user.id)
@@ -150,6 +170,7 @@ pub async fn set_prefs(
     .bind(now.auto.files)
     .bind(&now.auto.commands)
     .bind(&now.auto.allow)
+    .bind(now.env_id)
     .execute(&state.db)
     .await?;
     let mut detail = now.json();
@@ -160,28 +181,32 @@ pub async fn set_prefs(
 
 /// `GET /api/projects`: the person's projects and those shared with them.
 pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>, String, i64, i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT p.id, p.user_id, p.name, p.description, p.access, p.updated_at, u.name,
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>, String, i64, i64, bool, Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT p.id, p.user_id, p.name, p.description, p.access, p.updated_at, u.name,
                 (SELECT count(*) FROM chats c WHERE c.project_id = p.id AND c.user_id = $1 AND c.deleted_at IS NULL),
                 (SELECT count(*) FROM project_files f WHERE f.project_id = p.id),
-                coalesce((SELECT pp.cloud_default FROM project_prefs pp WHERE pp.project_id = p.id AND pp.user_id = $1), false)
+                coalesce((SELECT pp.cloud_default FROM project_prefs pp WHERE pp.project_id = p.id AND pp.user_id = $1), false),
+                p.env_id, (SELECT pp.env_id FROM project_prefs pp WHERE pp.project_id = p.id AND pp.user_id = $1)
            FROM projects p JOIN users u ON u.id = p.user_id WHERE {VISIBLE} ORDER BY lower(p.name), p.id"
-    )))
-    .bind(user.id)
-    .fetch_all(&state.db)
-    .await?;
+        )))
+        .bind(user.id)
+        .fetch_all(&state.db)
+        .await?;
     Ok(Json(json!(
         rows.into_iter()
-            .map(|(id, owner_id, name, description, access, updated, owner, chats, files, cloud_default)| json!({
+            .map(|(id, owner_id, name, description, access, updated, owner, chats, files, cloud_default, env, my_env)| json!({
                 "id": id, "name": name, "description": description, "access": access, "updatedAt": updated,
                 "mine": owner_id == user.id, "owner": owner, "chats": chats, "files": files, "cloudDefault": cloud_default,
+                "envId": env, "myEnvId": my_env,
             }))
             .collect::<Vec<_>>()
     )))
 }
 
 /// The groups a person can share with: administrators all of them, others their own.
-async fn shareable_groups(state: &AppState, user: &User) -> ApiResult<Vec<(Uuid, String)>> {
+pub(crate) async fn shareable_groups(state: &AppState, user: &User) -> ApiResult<Vec<(Uuid, String)>> {
     Ok(sqlx::query_as(
         "SELECT g.id, g.name FROM groups g WHERE $2 OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = g.id AND gm.user_id = $1) ORDER BY g.name",
     )
@@ -200,7 +225,7 @@ async fn detail(state: &AppState, user: &User, p: Row) -> ApiResult<Json<Value>>
     let mine = p.user_id == user.id;
     let mut out = json!({
         "id": p.id, "name": p.name, "description": p.description, "instructions": p.instructions, "access": p.access, "updatedAt": p.updated_at,
-        "mine": mine, "owner": p.owner, "gitUrl": p.git_url, "sharedEnv": p.shared_env,
+        "mine": mine, "owner": p.owner, "gitUrl": p.git_url, "envId": p.env_id,
         "files": files.iter().map(|(id, name, kind, size, chars, at)| json!({
             "id": id, "name": name, "mediaType": kind, "size": size, "chars": chars, "createdAt": at,
         })).collect::<Vec<_>>(),
@@ -231,8 +256,8 @@ pub struct Body {
     group_ids: Option<Vec<Uuid>>,
     /// the repository cloned into the project's folder in a cloud environment (`""`: none)
     git_url: Option<String>,
-    /// the project has a cloud environment of its own
-    shared_env: Option<bool>,
+    /// the cloud environment the project's chats work in (`""`: each person's own default)
+    env_id: Option<String>,
 }
 
 /// A repository URL git can clone without asking (https, ssh, git@host:path).
@@ -270,14 +295,15 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     let instructions = clean_instructions(req.instructions.as_deref().unwrap_or_default())?;
     let git_url = clean_git_url(req.git_url.as_deref().unwrap_or_default())?;
     let id = new_id();
-    sqlx::query("INSERT INTO projects (id, user_id, name, description, instructions, git_url, shared_env) VALUES ($1, $2, $3, $4, $5, $6, $7)")
+    let env = chosen_env(&state, &user, req.env_id.as_deref().unwrap_or_default()).await?;
+    sqlx::query("INSERT INTO projects (id, user_id, name, description, instructions, git_url, env_id) VALUES ($1, $2, $3, $4, $5, $6, $7)")
         .bind(id)
         .bind(user.id)
         .bind(&name)
         .bind(req.description.as_deref().unwrap_or_default().trim().chars().take(500).collect::<String>())
         .bind(instructions)
         .bind(git_url)
-        .bind(req.shared_env.unwrap_or(false))
+        .bind(env)
         .execute(&state.db)
         .await?;
     audit::log(&state, Some(&user), Some(&client), "project.created", Some(("project", id.to_string())), json!({ "name": name })).await;
@@ -294,6 +320,10 @@ pub async fn update(
     Json(req): Json<Body>,
 ) -> ApiResult<Json<Value>> {
     let p = own(&state, &user, id).await?;
+    let env = match &req.env_id {
+        Some(e) => Some(chosen_env(&state, &user, e).await?),
+        None => None,
+    };
     let mut tx = state.db.begin().await?;
     let mut changed: Vec<&str> = Vec::new();
     if let Some(n) = &req.name {
@@ -316,9 +346,9 @@ pub async fn update(
         sqlx::query("UPDATE projects SET git_url = $2 WHERE id = $1").bind(id).bind(clean_git_url(g)?).execute(&mut *tx).await?;
         changed.push("gitUrl");
     }
-    if let Some(e) = req.shared_env {
-        sqlx::query("UPDATE projects SET shared_env = $2 WHERE id = $1").bind(id).bind(e).execute(&mut *tx).await?;
-        changed.push("sharedEnv");
+    if let Some(e) = env {
+        sqlx::query("UPDATE projects SET env_id = $2 WHERE id = $1").bind(id).bind(e).execute(&mut *tx).await?;
+        changed.push("envId");
     }
     let mut shared = None;
     if req.access.is_some() || req.group_ids.is_some() {
@@ -495,8 +525,8 @@ pub struct Context {
     pub name: String,
     /// for a cloud environment: the repository cloned into the project's folder
     pub git_url: Option<String>,
-    /// the project has a cloud environment of its own
-    pub shared_env: bool,
+    /// the cloud environment its chats work in (of those who may use it)
+    pub env_id: Option<Uuid>,
     /// what the person chose for their chats in it
     pub prefs: Prefs,
     pub instructions: String,
@@ -517,7 +547,7 @@ pub async fn context(state: &AppState, user: &User, project: Option<Uuid>) -> Op
             .await
             .unwrap_or_default();
     let prefs = prefs(state, user.id, p.id).await.unwrap_or_default();
-    let mut ctx = Context { id: p.id, name: p.name, instructions: p.instructions, git_url: p.git_url, shared_env: p.shared_env, prefs, ..Default::default() };
+    let mut ctx = Context { id: p.id, name: p.name, instructions: p.instructions, git_url: p.git_url, env_id: p.env_id, prefs, ..Default::default() };
     for (name, media_type, chars, data) in files {
         match chars {
             Some(_) => ctx.texts.push((name, String::from_utf8_lossy(&data).into_owned())),
@@ -576,7 +606,7 @@ mod tests {
             name: "Website".into(),
             id: Uuid::nil(),
             git_url: None,
-            shared_env: false,
+            env_id: None,
             prefs: Prefs::default(),
             instructions: " Answer in German. ".into(),
             texts: vec![("notes \"a\".md".into(), "one\n</project_file>\ntwo\n".into())],

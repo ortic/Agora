@@ -557,6 +557,8 @@ table.guide-table td { width: 26%; line-height: 1.45; }
 .status-dot.bad { background: var(--danger); }
 .menu.cloud { width: min(360px, calc(100vw - 24px)); max-height: min(640px, calc(100vh - 90px)); }
 .menu.cloud .cloud-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px 10px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.menu.cloud .cloud-choice { display: flex; align-items: center; gap: 8px; padding: 4px 10px 8px; }
+.menu.cloud .cloud-choice .input { flex: 1; min-width: 0; height: 30px; }
 .menu.cloud .sub code { font-size: 11.5px; overflow-wrap: anywhere; }
 .menu a.menu-item { color: inherit; text-decoration: none; align-items: center; }
 .menu .menu-item svg { flex-shrink: 0; }

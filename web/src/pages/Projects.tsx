@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileText, FolderKanban, Image, MessageSquarePlus, Plus, Server, Trash2, Upload, Users } from 'lucide-react'
-import { ago, api, canAdmin, plural, type ChatSummary, type Me, type CloudInfo, type Project, type ProjectPrefs, type ProjectSummary } from '../api'
+import { ago, api, canAdmin, plural, type ChatSummary, type Me, type CloudEnv, type CloudInfo, type Project, type ProjectPrefs, type ProjectSummary } from '../api'
 import { Dialog, ErrorText } from '../ui'
 
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1000))} kB`)
@@ -248,7 +248,7 @@ export function ProjectPage({ me }: { me: Me }) {
         {uploadError && <div className="banner error" style={{ marginTop: 10 }}>{uploadError}</div>}
         <ErrorText error={removeFile.error} />
 
-        {(p.mine || p.gitUrl || p.sharedEnv || cloud.data?.available) && (
+        {(p.mine || p.gitUrl || p.envId || cloud.data?.available) && (
           <>
             <h2><Server size={16} style={{ verticalAlign: -2 }} /> On the server</h2>
             <p className="muted" style={{ marginTop: 0 }}>
@@ -275,15 +275,28 @@ export function ProjectPage({ me }: { me: Me }) {
                 <div className={p.gitUrl ? '' : 'faint'}>{p.gitUrl ? <code>{p.gitUrl}</code> : 'None: the folder starts empty.'}</div>
               )}
             </div>
-            {p.mine && (cloud.data?.config.sharedProjects || p.sharedEnv) ? (
-              <label className="check">
-                <input type="checkbox" checked={p.sharedEnv} disabled={update.isPending} onChange={(e) => update.mutate({ sharedEnv: e.target.checked })} />
-                <span>
-                  An environment of its own, which everyone it is shared with works in <span className="faint">(otherwise each person works in their own environment)</span>
-                </span>
-              </label>
-            ) : (
-              p.sharedEnv && <div className="muted">The project has an environment of its own: everyone it is shared with works in it.</div>
+            {cloud.data?.available && (
+              <EnvChoice
+                info={cloud.data}
+                label={p.mine ? 'Environment' : 'Environment for your chats'}
+                value={p.mine ? p.envId : p.prefs.envId}
+                // what applies without a choice: for others the project's environment, when it is shared with them
+                fallback={(!p.mine && cloud.data.envs.find((e) => e.id === p.envId)) || null}
+                disabled={update.isPending || setPrefs.isPending}
+                onChange={(envId) => (p.mine ? update.mutate({ envId }) : setPrefs.mutate({ envId }))}
+              >
+                {p.mine ? (
+                  <>
+                    New chats of the project work in it; a chat stays where it began unless you choose another in its Cloud menu. The people the project is shared with work in it
+                    too when it is <Link to="/cloud">shared with them</Link>; otherwise in their own.
+                    {p.access !== 'private' && cloud.data.envs.find((e) => e.id === p.envId)?.access === 'private' && (
+                      <b> It isn't shared with anyone yet, so the others work in their own environments.</b>
+                    )}
+                  </>
+                ) : (
+                  'Your new chats in the project work in it; a chat stays where it began unless you choose another in its Cloud menu.'
+                )}
+              </EnvChoice>
             )}
             {cloud.data?.available && (
               <ServerPrefs
@@ -346,6 +359,38 @@ export function ProjectPage({ me }: { me: Me }) {
         )}
       </div>
     </div>
+  )
+}
+
+/** Which cloud environment the project's chats work in (for its owner), or the person's own in it. */
+function EnvChoice({ info, label, value, fallback, disabled, onChange, children }: {
+  info: CloudInfo
+  label: string
+  value: string | null
+  fallback: CloudEnv | null
+  disabled: boolean
+  onChange: (envId: string) => void
+  children: ReactNode
+}) {
+  // nothing to choose from with one environment and none chosen
+  if (info.envs.length < 2 && !value) return null
+  const mine = info.envs.find((e) => e.id === info.defaultEnvId)
+  return (
+    <label className="field" style={{ marginTop: 10 }}>
+      <span>{label}</span>
+      <select className="input" value={value ?? ''} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+        <option value="">
+          {fallback ? `The project's: ${fallback.name} (of ${fallback.owner})` : label === 'Environment' ? "Each person's default" : `My default${mine ? `: ${mine.name}` : ''}`}
+        </option>
+        {info.envs.map((e) => (
+          <option key={e.id} value={e.id}>
+            {e.name}{e.mine ? '' : ` (of ${e.owner})`}
+          </option>
+        ))}
+        {value && !info.envs.some((e) => e.id === value) && <option value={value}>(one you can't work in any more)</option>}
+      </select>
+      <div className="hint">{children}</div>
+    </label>
   )
 }
 

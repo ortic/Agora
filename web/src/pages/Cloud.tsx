@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Database, FolderOpen, Globe, Play, Plus, Server, Square, Terminal, Trash2, X } from 'lucide-react'
+import { Database, FolderOpen, Globe, Pencil, Play, Plus, Server, Square, Terminal, Trash2, Users, X } from 'lucide-react'
 import { ago, api, plural, type CloudEnv, type CloudInfo, type CloudPort } from '../api'
 import { CopyButton, Dialog, ErrorText } from '../ui'
 
@@ -20,7 +20,7 @@ export function StatusBadge({ env }: { env: CloudEnv }) {
   return <span className={`badge ${cls}`}>{label}</span>
 }
 
-/** `/cloud`: the person's cloud environment and those of the projects shared with them. */
+/** `/cloud`: the person's cloud environments and those others share with them. */
 export function CloudPage() {
   const qc = useQueryClient()
   const info = useQuery({
@@ -29,51 +29,90 @@ export function CloudPage() {
     // while something starts or stops, look again soon
     refetchInterval: (q) => (q.state.data?.envs.some((e) => e.status === 'starting' || e.status === 'stopping') ? 2000 : 20_000),
   })
-  const create = useMutation({ mutationFn: () => api.post('/cloud/envs'), onSuccess: () => qc.invalidateQueries({ queryKey: ['cloud'] }) })
+  const [name, setName] = useState<string | null>(null)
+  const create = useMutation({
+    mutationFn: () => api.post('/cloud/envs', { name: name ?? '' }),
+    onSuccess: () => {
+      setName(null)
+      qc.invalidateQueries({ queryKey: ['cloud'] })
+    },
+  })
   const d = info.data
-  const own = d?.envs.find((e) => e.kind === 'own')
-  const projects = d?.envs.filter((e) => e.kind === 'project') ?? []
+  const own = d?.envs.filter((e) => e.mine) ?? []
+  const shared = d?.envs.filter((e) => !e.mine) ?? []
+  const several = !!d && (d.maxEnvs > 1 || own.length > 1)
   return (
     <div className="page">
       <div className="page-inner" style={{ maxWidth: 900 }}>
         <div className="page-head">
           <div className="grow">
-            <h1>Cloud environment</h1>
+            <h1>Cloud environments</h1>
             <div className="muted">
               A virtual machine on the server where models work on code for you: it keeps running when your computer is off. Turn on <b>Server</b> in the message box to work in it.
             </div>
           </div>
+          {d?.available && own.length > 0 && own.length < d.maxEnvs && name === null && (
+            <button className="btn" onClick={() => setName('')}>
+              <Plus size={15} /> New environment
+            </button>
+          )}
         </div>
         <ErrorText error={info.error} />
         {d && !d.available && (
-          <div className="card muted">Your organization doesn't give you a cloud environment.{own ? ' The one you had stays until you delete it.' : ''}</div>
+          <div className="card muted">Your organization doesn't give you a cloud environment.{own.length ? ' What you had stays until you delete it.' : ''}</div>
         )}
         {d?.available && (
           <p className="faint" style={{ fontSize: 13, marginTop: 0 }}>
             {d.config.cpus} processors, {gib(d.config.memoryMib * 1024 ** 2)} of memory, a disk of {d.config.diskGib} GiB{d.config.network ? '' : ', no network'}.{' '}
-            {d.config.idleStopMinutes > 0 && `It stops after ${plural(d.config.idleStopMinutes, 'minute')} without use${d.config.allowKeepRunning ? ' unless you keep it running' : ''}. `}
-            {d.config.noticeAfterDays > 0 && `After ${plural(d.config.noticeAfterDays, 'day')} without use you are asked whether you still need it${d.config.deleteAfterDays > 0 ? `; without an answer it is deleted ${plural(d.config.deleteAfterDays, 'day')} later` : ''}.`}
+            {d.config.idleStopMinutes > 0 && `One stops after ${plural(d.config.idleStopMinutes, 'minute')} without use${d.config.allowKeepRunning ? ' unless you keep it running' : ''}. `}
+            {d.config.noticeAfterDays > 0 && `After ${plural(d.config.noticeAfterDays, 'day')} without use you are asked whether you still need it${d.config.deleteAfterDays > 0 ? `; without an answer it is deleted ${plural(d.config.deleteAfterDays, 'day')} later` : ''}. `}
+            {several && `You have ${own.length} of the ${plural(d.maxEnvs, 'environment')} you may have${d.config.maxRunningPerPerson > 0 && d.config.maxRunningPerPerson < Math.max(d.maxEnvs, own.length) ? `; ${d.config.maxRunningPerPerson} of them can run at once` : ''}. `}
+            {several && 'Chats work in your default one unless the chat or its project names another.'}
           </p>
         )}
-        {own ? (
-          <EnvCard env={own} info={d!} />
-        ) : (
-          d?.available && (
-            <div className="card">
-              <p style={{ marginTop: 0 }}>You don't have an environment yet. It is made the first time a chat works on the server, or now:</p>
-              <button className="btn primary" disabled={create.isPending} onClick={() => create.mutate()}>
-                <Server size={15} /> Create and start it
-              </button>
-              <ErrorText error={create.error} />
-            </div>
-          )
+        {name !== null && (
+          <form
+            className="card row"
+            style={{ gap: 8, alignItems: 'flex-end', marginBottom: 14 }}
+            onSubmit={(e) => {
+              e.preventDefault()
+              create.mutate()
+            }}
+          >
+            <label className="field grow" style={{ margin: 0 }}>
+              <span>Name of the new environment</span>
+              <input className="input" autoFocus value={name} maxLength={60} placeholder={`Environment ${own.length + 1}`} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <button className="btn primary" disabled={create.isPending}><Server size={15} /> Create and start it</button>
+            <button type="button" className="btn ghost" onClick={() => setName(null)}>Cancel</button>
+          </form>
         )}
-        {projects.length > 0 && (
+        {own.map((e) => (
+          <EnvCard key={e.id} env={e} info={d!} several={own.length > 1} />
+        ))}
+        {own.length === 0 && d?.available && (
+          <div className="card">
+            {d.maxEnvs > 0 ? (
+              <>
+                <p style={{ marginTop: 0 }}>You don't have an environment yet. It is made the first time a chat works on the server, or now:</p>
+                <button className="btn primary" disabled={create.isPending} onClick={() => create.mutate()}>
+                  <Server size={15} /> Create and start it
+                </button>
+              </>
+            ) : (
+              <span className="muted">You can't have environments of your own; you work in those others share with you.</span>
+            )}
+          </div>
+        )}
+        <ErrorText error={create.error} />
+        {shared.length > 0 && (
           <>
-            <h2 style={{ marginTop: 28 }}>Projects' environments</h2>
-            <p className="muted" style={{ marginTop: 0 }}>Projects with an environment of their own: everyone a project is shared with works in it.</p>
-            {projects.map((e) => (
-              <EnvCard key={e.id} env={e} info={d!} />
+            <h2 style={{ marginTop: 28 }}>Shared with you</h2>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Environments of others: everyone one is shared with works in the same machine, and sees the same files. Choose one for a chat in its Cloud menu, or for a project on the project's page.
+            </p>
+            {shared.map((e) => (
+              <EnvCard key={e.id} env={e} info={d!} several />
             ))}
           </>
         )}
@@ -82,13 +121,104 @@ export function CloudPage() {
   )
 }
 
-function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
+/** An environment's name, which its owner can change. */
+function EnvName({ env }: { env: CloudEnv }) {
+  const qc = useQueryClient()
+  const [name, setName] = useState<string | null>(null)
+  const save = useMutation({
+    mutationFn: () => api.patch(`/cloud/envs/${env.id}`, { name }),
+    onSuccess: () => {
+      setName(null)
+      qc.invalidateQueries({ queryKey: ['cloud'] })
+    },
+  })
+  if (name === null) {
+    return (
+      <b className="grow">
+        {env.name || 'Environment'}
+        {!env.mine && <span className="faint" style={{ fontWeight: 400 }}> of {env.owner}</span>}
+        {env.manage && (
+          <button className="icon-btn" style={{ marginLeft: 4, verticalAlign: -3 }} title="Rename" aria-label={`Rename ${env.name}`} onClick={() => setName(env.name)}>
+            <Pencil size={13} />
+          </button>
+        )}
+      </b>
+    )
+  }
+  return (
+    <form
+      className="row grow"
+      style={{ gap: 6, alignItems: 'center' }}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (name.trim()) save.mutate()
+      }}
+    >
+      <input className="input grow" style={{ height: 30 }} autoFocus aria-label="Name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
+      <button className="btn small" disabled={save.isPending || !name.trim()}>Save</button>
+      <button type="button" className="btn small ghost" onClick={() => setName(null)}>Cancel</button>
+      <ErrorText error={save.error} />
+    </form>
+  )
+}
+
+/** Who else works in an environment: its owner shares it with everyone or with groups. */
+function Sharing({ env, info }: { env: CloudEnv; info: CloudInfo }) {
+  const qc = useQueryClient()
+  const share = useMutation({
+    mutationFn: (b: { access?: CloudEnv['access']; groupIds?: string[] }) => api.patch(`/cloud/envs/${env.id}`, b),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['cloud'] }),
+  })
+  const ids = env.groupIds ?? []
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div className="muted" style={{ fontSize: 13, marginBottom: 4 }}>
+        <Users size={12} /> Sharing <span className="faint">(people you share it with work in the same machine, with its files and its SSH key; only you manage it)</span>
+      </div>
+      <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
+        {(['private', 'everyone', 'groups'] as const).map((a) => (
+          <label key={a} className="check" style={{ marginBottom: 0 }}>
+            <input
+              type="radio"
+              name={`access-${env.id}`}
+              checked={env.access === a}
+              disabled={share.isPending || (a !== 'private' && !info.config.sharing) || (a === 'groups' && !info.groups.length)}
+              onChange={() => share.mutate({ access: a })}
+            />
+            <span>
+              {a === 'private' ? 'Only me' : a === 'everyone' ? 'Everyone in the organization' : 'Members of these groups'}
+              {a === 'groups' && !info.groups.length && <span className="faint"> (you are in no group)</span>}
+            </span>
+          </label>
+        ))}
+      </div>
+      {env.access === 'groups' && (
+        <div className="row" style={{ gap: 14, flexWrap: 'wrap', margin: '6px 0 0 24px' }}>
+          {info.groups.map((g) => {
+            const on = ids.includes(g.id)
+            return (
+              <label key={g.id} className="check" style={{ marginBottom: 0 }}>
+                <input type="checkbox" checked={on} disabled={share.isPending} onChange={() => share.mutate({ groupIds: on ? ids.filter((x) => x !== g.id) : [...ids, g.id] })} />
+                {g.name}
+              </label>
+            )
+          })}
+        </div>
+      )}
+      {!info.config.sharing && <div className="faint" style={{ fontSize: 12.5, marginTop: 4 }}>Your organization has turned sharing off: nobody else works in it now.</div>}
+      <ErrorText error={share.error} />
+    </div>
+  )
+}
+
+function EnvCard({ env, info, several }: { env: CloudEnv; info: CloudInfo; several: boolean }) {
   const qc = useQueryClient()
   const done = () => qc.invalidateQueries({ queryKey: ['cloud'] })
   const start = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/start`), onSuccess: done })
   const stop = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/stop`), onSuccess: done })
   const restart = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env.id}/restart`), onSuccess: done })
-  const update = useMutation({ mutationFn: (b: { keepRunning?: boolean; keep?: boolean }) => api.patch(`/cloud/envs/${env.id}`, b), onSuccess: done })
+  const update = useMutation({ mutationFn: (b: { keepRunning?: boolean; keep?: boolean; default?: boolean }) => api.patch(`/cloud/envs/${env.id}`, b), onSuccess: done })
+  const isDefault = env.id === info.defaultEnvId
   const [deleting, setDeleting] = useState(false)
   const [showConsole, setConsole] = useState(false)
   const busy = env.status === 'starting' || env.status === 'stopping'
@@ -96,7 +226,9 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
     <div className="card" style={{ marginBottom: 14 }}>
       <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <Server size={18} />
-        <b className="grow">{env.kind === 'own' ? 'Your environment' : <Link to={`/projects/${env.projectId}`}>{env.projectName}</Link>}</b>
+        <EnvName env={env} />
+        {env.mine && several && isDefault && <span className="badge" title="Your chats work in it unless the chat or its project names another">default</span>}
+        {env.mine && env.access !== 'private' && info.config.sharing && <span className="badge accent">shared</span>}
         <StatusBadge env={env} />
         {env.status === 'running' || busy ? (
           <button className="btn" disabled={stop.isPending || env.status === 'stopping'} onClick={() => stop.mutate()} title="Shut it down; its disk stays">
@@ -120,7 +252,7 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
               Restart now
             </button>
           ) : (
-            "The project's owner can restart it."
+            'Its owner can restart it.'
           )}
         </div>
       )}
@@ -146,6 +278,7 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
           </span>
         </label>
       )}
+      {env.mine && (info.config.sharing || env.access !== 'private') && <Sharing env={env} info={info} />}
       {env.folders.length > 0 && (
         <div style={{ marginTop: 12 }}>
           <div className="muted" style={{ fontSize: 13, marginBottom: 4 }}>Folders and their web apps</div>
@@ -196,6 +329,11 @@ function EnvCard({ env, info }: { env: CloudEnv; info: CloudInfo }) {
             </>
           )}
           <button className="btn" onClick={() => setConsole(true)}>Console output</button>
+          {env.mine && several && !isDefault && (
+            <button className="btn" disabled={update.isPending} onClick={() => update.mutate({ default: true })} title="Your chats work in it unless the chat or its project names another">
+              Make it my default
+            </button>
+          )}
           <span className="grow" />
           <button className="btn danger" onClick={() => setDeleting(true)}>
             <Trash2 size={14} /> Delete
@@ -360,10 +498,11 @@ function DeleteDialog({ env, onClose }: { env: CloudEnv; onClose: () => void }) 
     },
   })
   return (
-    <Dialog title="Delete the environment?" onClose={onClose}>
+    <Dialog title={`Delete “${env.name}”?`} onClose={onClose}>
       <p>
-        The virtual machine and its disk are deleted with every file in it ({plural(env.folders.length, 'folder')}). What isn't pushed to a repository is lost. A new, empty
-        environment is made when a chat works on the server again.
+        The virtual machine and its disk are deleted with every file in it ({plural(env.folders.length, 'folder')}). What isn't pushed to a repository is lost.
+        {env.access !== 'private' && ' The people it is shared with lose it too.'} Chats and projects that worked in it go on in your default environment (a new, empty one
+        when you have none left).
       </p>
       <ErrorText error={del.error} />
       <div className="actions">

@@ -381,7 +381,7 @@ export function CloudAdmin() {
   return (
     <>
       <p className="muted">
-        Cloud environments are virtual machines that Agora runs on this server with QEMU: one per person, and one per project whose owner wants it shared. Models work on code in
+        Cloud environments are virtual machines that Agora runs on this server with QEMU: one per person, or as many as you allow, which people can share with each other. Models work on code in
         them with the same tools as in Agora Desktop's dev containers. Nobody has one until you grant it, under <Link to="/admin/cloud">Cloud</Link>.
       </p>
       <Section title="What the server needs">
@@ -415,7 +415,8 @@ export function CloudAdmin() {
             ['Confirmations', 'Whether people allow each command and file change in the chat.'],
             ['Stopping', 'After how many minutes without use an environment stops, and whether people may keep theirs running.'],
             ['Cleaning up', 'After how many days without use the owner is asked whether it is still needed, and how many days later it is deleted without an answer.'],
-            ['Projects', 'Whether projects may have an environment of their own, shared by everyone the project is shared with.'],
+            ['How many', 'Environments per person (1 unless you raise it), and how many of one person\'s may run at once. Under Per person you give single people another number, from 0 (they only work in what others share with them) to 50. Lowering a number deletes nothing: people keep what they have and can\'t make more.'],
+            ['Sharing', 'Whether people may share an environment of theirs with everyone or with groups. Turned off, shared ones are their owners\' alone again until it is turned back on.'],
           ]}
         />
       </Section>
@@ -444,7 +445,7 @@ export function CloudAdmin() {
         <ul>
           <li>Machines run on the server that started them: with several replicas of Agora, run them on one, or give each its own cloud folder.</li>
           <li>A person can do anything in their own machine (it has <code>sudo</code>), including what the network allows: decide on network access with that in mind.</li>
-          <li>Everyone in a project's environment works with the same files and the same SSH key.</li>
+          <li>Everyone an environment is shared with works in it with the same files and the same SSH key, and can do anything in it (<code>sudo</code>).</li>
         </ul>
       </Section>
     </>

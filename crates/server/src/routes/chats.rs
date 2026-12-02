@@ -260,6 +260,10 @@ pub async fn update(
         if let Some(p) = project {
             crate::routes::projects::can_use(&state, &user, p).await?;
         }
+        // in another project the chat works where that project's chats do
+        if project != chat.project_id {
+            sqlx::query("UPDATE chats SET settings = settings - 'cloudEnv' WHERE id = $1").bind(id).execute(&state.db).await?;
+        }
         sqlx::query("UPDATE chats SET project_id = $2 WHERE id = $1").bind(id).bind(project).execute(&state.db).await?;
     }
     if let Some(leaf) = req.leaf_id {
@@ -611,7 +615,16 @@ async fn answer_job(
     let project = crate::routes::projects::context(state, &user, chat.project_id).await;
     // the code tools in the cloud environment (none for a summary of the conversation)
     let wants_cloud = cloud && command.is_none() && model.cap("tools");
-    let cloud_session = if wants_cloud { crate::cloud::session(state, &user, project.as_ref(), desktop.clone()).await } else { None };
+    // in the environment the chat worked in before (or the person chose for it), so its files stay at hand
+    let chosen = chat.settings["cloudEnv"].as_str().and_then(|s| s.parse::<Uuid>().ok());
+    let cloud_session = if wants_cloud { crate::cloud::session(state, &user, project.as_ref(), desktop.clone(), chosen).await } else { None };
+    if let Some(env) = cloud_session.as_ref().and_then(|s| s.cloud.as_ref()).map(|c| c.env_id()).filter(|e| Some(*e) != chosen) {
+        let _ = sqlx::query("UPDATE chats SET settings = jsonb_set(settings, '{cloudEnv}', to_jsonb($2::text)) WHERE id = $1")
+            .bind(chat.id)
+            .bind(env.to_string())
+            .execute(&state.db)
+            .await;
+    }
     let cloud_unavailable = wants_cloud && cloud_session.is_none();
     if cloud_unavailable {
         tracing::warn!(user = %user.id, "a cloud environment was asked for but couldn't be given to the answer");

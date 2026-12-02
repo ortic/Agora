@@ -483,6 +483,25 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   `GET /api/cloud` was faked in the browser (no VM here). Scripts in /tmp/readme (not kept)
 - Not checked: the chart in dark mode and in the printed help beyond the first pages
 
+### Several cloud environments per person, shared per environment (2026-12-02)
+- Settings: environments per person (`maxEnvs`, 1 by default), of one person running at once
+  (`maxRunningPerPerson`), `sharing` (was `sharedProjects`); per person another number under
+  Admin → Cloud → Per person (`cloud_users.max_envs`, 0–50; `PUT /api/admin/cloud/users/{id}`)
+- An environment has a name and an owner, who shares it like a project: everyone or groups
+  (`cloud_envs.access`, `cloud_env_groups`). Those it is shared with start it and work in it;
+  the owner manages it. Projects' own environments are gone: migration 0015 gives each to its
+  project's owner, shared the way the project was, and sets it as the project's environment
+- Where a chat works (`cloud::resolve`): the chat's (`settings.cloudEnv`, kept from its first
+  answer, chosen in the Cloud menu), else the person's choice for the project
+  (`project_prefs.env_id`), else the project's (`projects.env_id`), each only if they may work in
+  it; else their default (`cloud_users.default_env`, else their oldest), made at first use
+- Verified: migration 0015 over old-style rows (a person's, a shared project's and an unshared
+  project's environment) in a throwaway PostgreSQL; on a test server with a mock model: limits and
+  the per-person number, default, rename, sharing with a group, what a sharee may not do, and the
+  environment of chats across project default, personal choice, unsharing, sharing turned off and
+  a limit of 0; the pages in headless Chromium. Not checked: with a VM that really starts (the
+  test image didn't exist on purpose), `maxRunningPerPerson` with running VMs, Agora Desktop
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and

@@ -264,9 +264,9 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
             <MessageSquarePlus size={16} /> New chat
           </Link>
           {/* (it lives in the settings; here only while an environment needs an answer) */}
-          {cloud.data?.envs.some((e) => e.noticeAt && e.manage) && (
+          {cloud.data?.envs.some((e) => e.noticeAt && e.mine) && (
             <NavLink to="/cloud" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
-              <Server size={16} /> Cloud environment
+              <Server size={16} /> Cloud environments
               <span className="badge warn" style={{ marginLeft: 'auto' }} title="An environment hasn't been used for long: is it still needed?">!</span>
             </NavLink>
           )}

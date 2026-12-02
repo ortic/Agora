@@ -324,12 +324,9 @@ pub async fn tool(state: &AppState, user: &User, target: &super::Target, name: &
         ));
     }
     let guest = input["port"].as_i64().filter(|p| (1..=65535).contains(p)).ok_or("`port` is a number between 1 and 65535")? as i32;
-    // as on the environment's page: a project's own environment is its owner's to change
-    if let Some(project) = target.env.project_id {
-        let owner: Option<Uuid> = sqlx::query_scalar("SELECT user_id FROM projects WHERE id = $1").bind(project).fetch_optional(&state.db).await.ok().flatten();
-        if owner != Some(user.id) && !user.is_admin() {
-            return Err("Only the project's owner can change the ports of its environment (on the environment's page in Agora, or in a chat of their own).".into());
-        }
+    // as on the environment's page: an environment is its owner's to change
+    if target.env.user_id != user.id && !user.is_admin() {
+        return Err("Only the environment's owner can change its ports (on the environment's page in Agora, or in a chat of their own).".into());
     }
     let vm = super::vm(state, env);
     let taken = all_of_env(state, env).await.into_iter().find(|p| p.guest_port == guest && p.folder != target.folder);
@@ -352,8 +349,15 @@ pub async fn tool(state: &AppState, user: &User, target: &super::Target, name: &
             publish(state, port, guest, "http").await;
             let at = address(&state.config, port);
             *target.app.lock().expect("app") = Some((guest, at.clone(), local_only(&state.config)));
-            crate::audit::log(state, Some(user), None, "cloud.updated", Some(("cloud_env", env.to_string())), json!({ "folder": target.folder, "guestPort": guest, "by": "chat" }))
-                .await;
+            crate::audit::log(
+                state,
+                Some(user),
+                None,
+                "cloud.updated",
+                Some(("cloud_env", env.to_string())),
+                json!({ "folder": target.folder, "guestPort": guest, "by": "chat" }),
+            )
+            .await;
             let how = if guest == DEFAULT_GUEST_PORT { "HTTPS (a self-signed certificate is fine)" } else { "plain HTTP, not HTTPS" };
             Ok(format!(
                 "{at} now leads to port {guest} in the environment{where_}. The app must listen there on all addresses (0.0.0.0) and speak {how}. \
@@ -376,7 +380,8 @@ pub async fn tool(state: &AppState, user: &User, target: &super::Target, name: &
             if label.is_empty() || label.chars().count() > 40 {
                 return Err("`name` says what the port is, in up to 40 characters".into());
             }
-            let n: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_ports WHERE env_id = $1").bind(env).fetch_one(&state.db).await.map_err(|e| e.to_string())?;
+            let n: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM cloud_ports WHERE env_id = $1").bind(env).fetch_one(&state.db).await.map_err(|e| e.to_string())?;
             if n >= MAX_EXTRA {
                 return Err(format!("An environment has at most {MAX_EXTRA} more ports; the user can take some away on the environment's page in Agora."));
             }

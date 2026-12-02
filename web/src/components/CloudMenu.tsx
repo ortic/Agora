@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, Database, ExternalLink, FolderOpen, Globe, Play, Server, Settings2, Square, Terminal } from 'lucide-react'
-import { api, type CloudEnv, type CloudInfo } from '../api'
+import { api, chatEnv, type CloudEnv, type CloudInfo } from '../api'
 import { CopyButton, ErrorText } from '../ui'
 
 const STATUS: Record<CloudEnv['status'], string> = {
@@ -16,9 +16,10 @@ const STATUS: Record<CloudEnv['status'], string> = {
 /**
  * The chat's cloud environment in its header: whether it runs, and the way to its terminal,
  * its files (in the chat's folder), the chat's app and its other ports. The environment is
- * the project's own when it has one, otherwise the person's.
+ * the first of `wanted` the person may work in (the chat's, their choice for the project, the
+ * project's), otherwise their default; with several to choose from, the chat's is chosen here.
  */
-export function CloudMenu({ projectId }: { projectId: string | null }) {
+export function CloudMenu({ projectId, wanted, onChoose }: { projectId: string | null; wanted: (string | null | undefined)[]; onChoose: (env: string) => void }) {
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -42,7 +43,7 @@ export function CloudMenu({ projectId }: { projectId: string | null }) {
   }, [open])
   const done = () => qc.invalidateQueries({ queryKey: ['cloud'] })
   const envs = info.data?.envs ?? []
-  const env = envs.find((e) => e.kind === 'project' && projectId && e.projectId === projectId) ?? envs.find((e) => e.kind === 'own')
+  const env = chatEnv(info.data, wanted)
   const start = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env!.id}/start`), onSuccess: done })
   const stop = useMutation({ mutationFn: () => api.post(`/cloud/envs/${env!.id}/stop`), onSuccess: done })
   const create = useMutation({ mutationFn: () => api.post('/cloud/envs'), onSuccess: done })
@@ -58,18 +59,18 @@ export function CloudMenu({ projectId }: { projectId: string | null }) {
       <button className="btn ghost" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} title={env ? `Cloud environment: ${STATUS[env.status]}` : 'Cloud environment'}>
         <span className={`status-dot ${dot}`} />
         <Server size={15} />
-        <span className="hide-narrow">Cloud</span>
+        <span className="hide-narrow">{env && envs.length > 1 ? env.name : 'Cloud'}</span>
         <ChevronDown size={15} />
       </button>
       {open && (
         <div className="menu right cloud" role="menu">
           <div className="cloud-head">
             <div className="grow">
-              <div style={{ fontWeight: 600 }}>{env?.kind === 'project' ? `${env.projectName}'s environment` : 'Your environment'}</div>
+              <div style={{ fontWeight: 600 }}>{env ? env.name : 'Your environment'}{env && !env.mine && <span className="faint" style={{ fontWeight: 400 }}> of {env.owner}</span>}</div>
               <div className="sub">{env ? STATUS[env.status] : 'not made yet'}</div>
             </div>
             {!env ? (
-              <button className="btn small" disabled={create.isPending} onClick={() => create.mutate()}><Play size={13} /> Create</button>
+              info.data.maxEnvs > 0 && <button className="btn small" disabled={create.isPending} onClick={() => create.mutate()}><Play size={13} /> Create</button>
             ) : running || busy ? (
               env.manage && <button className="btn small" disabled={stop.isPending || env.status === 'stopping'} onClick={() => stop.mutate()} title="Shut it down; its disk stays"><Square size={12} /> Stop</button>
             ) : (
@@ -77,6 +78,18 @@ export function CloudMenu({ projectId }: { projectId: string | null }) {
             )}
           </div>
           <ErrorText error={start.error ?? stop.error ?? create.error} />
+          {envs.length > 1 && env && (
+            <label className="cloud-choice">
+              <span className="sub">This chat works in</span>
+              <select className="input" value={env.id} onChange={(e) => onChoose(e.target.value)}>
+                {envs.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}{e.mine ? '' : ` (of ${e.owner})`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {env && running && env.manage && (
             <>
               <Link className="menu-item" role="menuitem" to={`/cloud/${env.id}/terminal`} onClick={close}>
@@ -120,7 +133,7 @@ export function CloudMenu({ projectId }: { projectId: string | null }) {
           )}
           {env && !running && !busy && <div className="sub" style={{ padding: '6px 10px' }}>Start it to open its terminal, files and apps.</div>}
           <div className="menu-foot">
-            <Link to="/cloud" onClick={close}><Settings2 size={13} /> Environment, ports and settings</Link>
+            <Link to="/cloud" onClick={close}><Settings2 size={13} /> Environments, ports and sharing</Link>
           </div>
         </div>
       )}

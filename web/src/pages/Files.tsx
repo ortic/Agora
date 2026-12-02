@@ -178,12 +178,12 @@ export default function FilesPage() {
     <div className="page" onDragOver={(e) => { e.preventDefault(); setDragOver(true) }} onDragLeave={(e) => e.currentTarget === e.target && setDragOver(false)} onDrop={onDrop}>
       <div className="page-inner" style={{ maxWidth: 1100 }}>
         <div className="row" style={{ marginBottom: 8 }}>
-          <Link to="/cloud" className="btn small ghost"><ChevronLeft size={14} /> Cloud environment</Link>
+          <Link to="/cloud" className="btn small ghost"><ChevronLeft size={14} /> Cloud environments</Link>
         </div>
         <div className="page-head" style={{ marginBottom: 10 }}>
           <div className="grow">
             <h1>Files</h1>
-            <div className="muted">{env ? (env.kind === 'own' ? 'Your environment' : `The environment of ${env.projectName}`) : ''}</div>
+            <div className="muted">{env ? `${env.name}${env.mine ? '' : ` (of ${env.owner})`}` : ''}</div>
           </div>
         </div>
         {notRunning && (

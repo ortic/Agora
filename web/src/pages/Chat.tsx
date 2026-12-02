@@ -153,6 +153,8 @@ export function ChatPage({ me }: { me: Me }) {
   const [mcpOn, setMcpOn] = useState<boolean | null>(null)
   const cloudInfo = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
   const [cloudOn, setCloudOn] = useState(false)
+  // the environment chosen for this chat (otherwise the project's, or the person's default)
+  const [cloudEnv, setCloudEnv] = useState<string | null>(null)
   const [effort, setEffort] = useState<string | null>(null)
   const [systemPrompt, setSystemPrompt] = useState<string>('')
   const [streamingId, setStreamingId] = useState<string | null>(null)
@@ -186,16 +188,26 @@ export function ChatPage({ me }: { me: Me }) {
     api.patch(`/chats/${id}`, { projectId: p })
       .then(() => {
         setChatProject(p)
+        // (in another project the chat works where that project's chats do)
+        setCloudEnv(null)
         qc.invalidateQueries({ queryKey: ['chats'] })
         qc.invalidateQueries({ queryKey: ['projects'] })
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
   }
   // a new chat starts with Server as the person chose for the project
-  const cloudDefault = !!projects.data?.find((p) => p.id === projectId)?.cloudDefault
+  const project = projects.data?.find((p) => p.id === projectId)
+  const cloudDefault = !!project?.cloudDefault
   useEffect(() => {
     if (!id) setCloudOn(cloudDefault)
   }, [id, projectId, cloudDefault])
+  useEffect(() => {
+    if (!id) setCloudEnv(null)
+  }, [id, projectId])
+  const chooseEnv = (env: string) => {
+    setCloudEnv(env)
+    if (id) api.patch(`/chats/${id}`, { settings: { cloudEnv: env } }).catch((e) => setError(e instanceof Error ? e.message : String(e)))
+  }
   const loadedFor = useRef<string | null>(null)
   const shownId = useRef(id)
   shownId.current = id
@@ -218,6 +230,7 @@ export function ChatPage({ me }: { me: Me }) {
     setKnowledge(c.settings.knowledge ?? null)
     setMcpOn(c.settings.mcp ?? null)
     setCloudOn(!!c.settings.cloud)
+    setCloudEnv(c.settings.cloudEnv ?? null)
     setEffort(c.settings.effort ?? null)
     setSystemPrompt(c.systemPrompt ?? '')
     setChatProject(c.projectId)
@@ -416,7 +429,7 @@ export function ChatPage({ me }: { me: Me }) {
     const body = { content, parentId, attachments, modelId: model.id, webSearch: webSearch && model.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: effortShown ? effort : null }
     if (!id) {
       try {
-        const chat = await api.post<Chat>('/chats', { modelId: model.id, systemPrompt: systemPrompt || null, projectId, settings: { webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort } })
+        const chat = await api.post<Chat>('/chats', { modelId: model.id, systemPrompt: systemPrompt || null, projectId, settings: { webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort, ...(cloudEnv ? { cloudEnv } : {}) } })
         qc.invalidateQueries({ queryKey: ['chats'] })
         pendingFiles = files
         navigate(`/c/${chat.id}`, { state: { pending: { content, modelId: model.id, webSearch: body.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: body.effort } satisfies Pending } })
@@ -734,7 +747,7 @@ export function ChatPage({ me }: { me: Me }) {
       <header className="chat-header">
         <ProjectMenu projects={projects.data ?? []} current={projectId} currentName={projectName} onPick={pickProject} />
         <div className="grow chat-title" title={title}>{id ? title : ''}</div>
-        <CloudMenu projectId={projectId} />
+        <CloudMenu projectId={projectId} wanted={[cloudEnv, project?.myEnvId, project?.envId]} onChoose={chooseEnv} />
         <ModelPicker models={modelList} value={model} align="right" onChange={(m) => {
           setModelId(m.id)
           if (id) api.patch(`/chats/${id}`, { modelId: m.id }).catch(() => {})
@@ -1604,7 +1617,7 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
 function PartView({ p, live, commands }: { p: Part; live: boolean; commands?: Map<string, string> }) {
   if (p.type === 'tool') return <ToolPartView p={p} commands={commands} />
   if (p.type === 'cloud') {
-    const where = p.shared ? `the project's environment` : 'your cloud environment'
+    const where = p.name ? `${p.name}${p.shared && p.owner ? ` (of ${p.owner})` : ''}` : p.shared ? 'a shared environment' : 'your cloud environment'
     return (
       <div className={p.status === 'error' ? 'error-text' : 'faint'} style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}>
         {p.status === 'starting' ? <span className="spinner" /> : <Server size={14} />}
@@ -1624,7 +1637,7 @@ function PartView({ p, live, commands }: { p: Part; live: boolean; commands?: Ma
           </span>
         ) : (
           <span>
-            {where[0].toUpperCase() + where.slice(1)} couldn't be started: {p.detail}. <Link to="/cloud">See its page</Link>
+            {p.name ? where : where[0].toUpperCase() + where.slice(1)} couldn't be started: {p.detail}. <Link to="/cloud">See its page</Link>
           </span>
         )}
       </div>
