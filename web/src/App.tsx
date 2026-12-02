@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { api, canAudit, type Me } from './api'
 import { Layout } from './components/Layout'
 import { Login, Setup } from './pages/Auth'
@@ -20,6 +20,13 @@ export function useMe() {
   return useQuery({ queryKey: ['me'], queryFn: () => api.get<Me>('/me'), staleTime: 60_000 })
 }
 
+// each chat gets its own page: an answer still being written in the chat left behind
+// (followed in the background) must not make this one look busy
+function ChatOf({ me }: { me: Me }) {
+  const { id } = useParams()
+  return <ChatPage key={id} me={me} />
+}
+
 export function App() {
   const me = useMe()
   const setup = useQuery({ queryKey: ['setup'], queryFn: () => api.get<{ needsSetup: boolean }>('/setup'), enabled: me.isSuccess && !me.data.user })
@@ -35,7 +42,7 @@ export function App() {
     <Layout me={me.data!}>
       <Routes>
         <Route path="/" element={<ChatPage key="new" me={me.data!} />} />
-        <Route path="/c/:id" element={<ChatPage me={me.data!} />} />
+        <Route path="/c/:id" element={<ChatOf me={me.data!} />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:id" element={<ProjectPage me={me.data!} />} />
         <Route path="/cloud" element={<CloudPage />} />

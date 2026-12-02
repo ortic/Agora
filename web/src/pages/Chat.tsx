@@ -47,6 +47,44 @@ interface ChatData {
 /** files of a message typed on the start page, until its chat exists (too large for the router's state) */
 let pendingFiles: AttachmentIn[] = []
 
+/** what is queued in each chat: kept while the person looks at another chat, and (if it fits) across a reload */
+interface ChatQueue {
+  queued: Queued[]
+  held: boolean
+}
+const queues = new Map<string, ChatQueue>()
+const queueKey = (chat: string) => `agora.queue.${chat}`
+function loadQueue(chat: string | undefined): ChatQueue {
+  if (!chat) return { queued: [], held: false }
+  const q = queues.get(chat)
+  if (q) return q
+  try {
+    const stored = sessionStorage.getItem(queueKey(chat))
+    if (stored) return JSON.parse(stored) as ChatQueue
+  } catch {
+    // nothing stored, or unreadable
+  }
+  return { queued: [], held: false }
+}
+function saveQueue(chat: string | undefined, q: ChatQueue) {
+  if (!chat) return
+  if (!q.queued.length) {
+    queues.delete(chat)
+    try {
+      sessionStorage.removeItem(queueKey(chat))
+    } catch {
+      // storage unavailable
+    }
+    return
+  }
+  queues.set(chat, q)
+  try {
+    sessionStorage.setItem(queueKey(chat), JSON.stringify(q))
+  } catch {
+    // too large (attachments) or unavailable: kept in memory only
+  }
+}
+
 const ATTACHABLE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf']
 
 function readFile(f: File): Promise<AttachmentIn> {
@@ -168,8 +206,9 @@ export function ChatPage({ me }: { me: Me }) {
     return () => clearTimeout(t)
   }, [notice])
   // messages typed while an answer is written; held after the person stopped the answer
-  const [queued, setQueued] = useState<Queued[]>([])
-  const [held, setHeld] = useState(false)
+  // (the page is mounted once per chat: see App.tsx)
+  const [queued, setQueued] = useState<Queued[]>(() => loadQueue(id).queued)
+  const [held, setHeld] = useState(() => loadQueue(id).held)
   // `/continue`: until when "continue" follows every answer (the server sends it)
   const [continueFor, setContinueFor] = useState<{ chat: string; until: string } | null>(null)
   const [now, setNow] = useState(() => Date.now())
@@ -542,11 +581,8 @@ export function ChatPage({ me }: { me: Me }) {
     return () => clearInterval(t)
   }, [continueActive, busy, id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // a new chat starts with an empty queue
-  useEffect(() => {
-    setQueued([])
-    setHeld(false)
-  }, [id])
+  // the queue stays with its chat
+  useEffect(() => saveQueue(id, { queued, held }), [id, queued, held])
   // what was queued goes out (as one message) when the answer is done
   const sendQueued = (more?: Queued) => {
     const all = more ? [...queued, more] : queued
@@ -557,8 +593,9 @@ export function ChatPage({ me }: { me: Me }) {
     send(all.map((q) => q.text).filter((t) => t.trim()).join('\n\n'), lastId, all.flatMap((q) => q.files))
   }
   useEffect(() => {
-    if (!busy && !held && queued.length && id) sendQueued()
-  }, [busy, held, queued, id]) // eslint-disable-line react-hooks/exhaustive-deps
+    // (not before the chat is loaded: it is answered where it stands)
+    if (!busy && !held && queued.length && id && lastId && loadedFor.current === id) sendQueued()
+  }, [busy, held, queued, id, lastId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const newChat = () => {
     const carry: Carry = { modelId: model?.id ?? null, webSearch, knowledge, mcp: mcpOn, cloud: cloudOn, effort }
