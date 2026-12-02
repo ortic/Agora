@@ -169,6 +169,7 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
     tokio::spawn(async move {
         let state = job.state.clone();
         let id = job.assistant_msg;
+        let (user, client, chat_id) = (job.user.clone(), job.client.clone(), job.chat_id);
         // the cloud environment is started and the folder made before the model hears of it
         if let Some(c) = job.desktop.as_ref().and_then(|d| d.cloud.clone()).filter(|_| job.model.cap("tools") && job.command.is_none()) {
             c.prepare(&state, |ev| h.publish(ev), &cancel).await;
@@ -176,6 +177,8 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
         run(job, h.clone(), cancel).await;
         h.publish(json!({ "type": "end" }));
         state.live.remove(&id);
+        // `/continue`: "continue" follows a little later
+        crate::routes::chats::after_answer(state, user, client, chat_id, id);
     });
     (hub, snap, seq, rx)
 }

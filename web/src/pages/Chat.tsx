@@ -117,6 +117,21 @@ interface Pending {
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
+/** `5h`, `90m`, `1.5h`, `45` (minutes) → milliseconds; at most two days. */
+function parseDuration(s: string): number | null {
+  const m = /^(\d+(?:[.,]\d+)?)\s*(h|hrs?|hours?|m|mins?|minutes?)?$/i.exec(s.trim())
+  if (!m) return null
+  const n = parseFloat(m[1]!.replace(',', '.'))
+  const ms = n * (m[2]?.toLowerCase().startsWith('h') ? 3_600_000 : 60_000)
+  return ms > 0 && ms <= 48 * 3_600_000 ? ms : null
+}
+
+const clock = (iso: string) => {
+  const d = new Date(iso)
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`
+}
+
 export function ChatPage({ me }: { me: Me }) {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -153,6 +168,9 @@ export function ChatPage({ me }: { me: Me }) {
   // messages typed while an answer is written; held after the person stopped the answer
   const [queued, setQueued] = useState<Queued[]>([])
   const [held, setHeld] = useState(false)
+  // `/continue`: until when "continue" follows every answer (the server sends it)
+  const [continueFor, setContinueFor] = useState<{ chat: string; until: string } | null>(null)
+  const [now, setNow] = useState(() => Date.now())
   // between sending and the answer's start (no second message may go out meanwhile)
   const [starting, setStarting] = useState(false)
   // the project: of the chat, or the one a new chat is started in (`/?project=…`)
@@ -203,6 +221,7 @@ export function ChatPage({ me }: { me: Me }) {
     setEffort(c.settings.effort ?? null)
     setSystemPrompt(c.systemPrompt ?? '')
     setChatProject(c.projectId)
+    setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
     for (const live of data.data.live) follow(live)
     markRead(c.id)
   }, [data.data]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -343,6 +362,8 @@ export function ChatPage({ me }: { me: Me }) {
   function stop() {
     // what was queued waits until the person sends it
     if (queued.length) setHeld(true)
+    // stopping by hand ends /continue too
+    if (continueActive) setContinue(null).then(() => setNotice({ text: 'Stopped; /continue is off' }), () => {})
     const live = streamingId ?? (lastAssistant?.status === 'streaming' ? lastAssistant.id : null)
     if (live) api.post(`/messages/${live}/stop`).catch(() => {})
   }
@@ -390,6 +411,39 @@ export function ChatPage({ me }: { me: Me }) {
   const lastAssistant = [...path].reverse().find((m) => m.role === 'assistant')
   const busy = !!streamingId || starting || lastAssistant?.status === 'streaming'
   const lastId = path[path.length - 1]?.id ?? null
+
+  const continueUntil = continueFor && continueFor.chat === id ? continueFor.until : null
+  const continueActive = !!continueUntil && Date.parse(continueUntil) > now
+  async function setContinue(until: string | null) {
+    if (!id) return
+    await api.patch(`/chats/${id}`, { settings: { continueUntil: until } })
+    setContinueFor(until ? { chat: id, until } : null)
+  }
+  useEffect(() => {
+    if (!continueUntil) return
+    const t = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(t)
+  }, [continueUntil])
+  // with /continue on, the server sends "continue" when an answer ends: follow what it starts
+  useEffect(() => {
+    if (!continueActive || busy || !id) return
+    const t = setInterval(async () => {
+      try {
+        const d = await api.get<ChatData>(`/chats/${id}`)
+        if (shownId.current !== id) return
+        const c = d.chat
+        setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
+        if (!d.live.length) return
+        setMessages(Object.fromEntries(d.messages.map((m) => [m.id, m])))
+        setLeafId(c.leafId)
+        stick.current = true
+        for (const live of d.live) follow(live)
+      } catch {
+        // tried again on the next tick
+      }
+    }, 4000)
+    return () => clearInterval(t)
+  }, [continueActive, busy, id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // a new chat starts with an empty queue
   useEffect(() => {
@@ -519,6 +573,38 @@ export function ChatPage({ me }: { me: Me }) {
               if (!last || last.role !== 'assistant') return { error: 'There is no answer to write again' }
               stick.current = true
               regenerate(last)
+            },
+          },
+          {
+            name: 'continue',
+            hint: '<5h|60m|off>',
+            description: continueActive ? `Sends "continue" whenever the answer stops (until ${clock(continueUntil!)})` : 'Sends "continue" whenever the answer stops, for a while',
+            options: [
+              { value: '30m', label: '30m' },
+              { value: '1h', label: '1h' },
+              { value: '5h', label: '5h' },
+              { value: 'off', label: 'off' },
+            ],
+            run: async (arg: string) => {
+              const a = arg.trim().toLowerCase()
+              if (['off', 'stop', 'no', '0'].includes(a)) {
+                if (!continueActive) return { error: '/continue is not on' }
+                await setContinue(null)
+                return { ok: '/continue is off' }
+              }
+              if (!a) return continueActive ? { ok: `On until ${clock(continueUntil!)}` } : { error: 'Give a time, e.g. /continue 5h or /continue 60m' }
+              const ms = parseDuration(a)
+              if (!ms) return { error: 'Give a time up to 48h, e.g. 5h or 60m' }
+              const until = new Date(Date.now() + ms).toISOString()
+              await setContinue(until)
+              setNow(Date.now())
+              // the answer already ended: go on at once
+              const last = path[path.length - 1]
+              if (!busy && last?.role === 'assistant') {
+                stick.current = true
+                send('continue', last.id)
+              }
+              return { ok: `Sends "continue" whenever the answer stops, until ${clock(until)}` }
             },
           },
           {
@@ -656,6 +742,15 @@ export function ChatPage({ me }: { me: Me }) {
             </div>
           </div>
           <div className="composer-wrap">
+            {continueActive && (
+              <div className="queued" aria-label="/continue">
+                <div className="row" style={{ gap: 8, fontSize: 12.5 }}>
+                  <RefreshCw size={13} className="faint" />
+                  <span className="faint grow">Sends “continue” whenever the answer stops, until {clock(continueUntil!)}.</span>
+                  <button className="btn small" onClick={() => setContinue(null).catch((e) => setError(e instanceof Error ? e.message : String(e)))}>Turn off</button>
+                </div>
+              </div>
+            )}
             <Composer
               me={me}
               model={model}

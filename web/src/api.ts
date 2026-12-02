@@ -198,7 +198,7 @@ export interface Chat {
   modelId: string | null
   systemPrompt: string | null
   projectId: string | null
-  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; effort?: string }
+  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; effort?: string; /** `/continue` is on until then (ISO time) */ continueUntil?: string | null }
   leafId: string | null
   pinned: boolean
   createdAt: string

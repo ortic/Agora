@@ -574,13 +574,40 @@ async fn stream_answer(
     desktop: Option<crate::desktop::Session>,
     command: Option<String>,
 ) -> ApiResult<Response> {
-    let effort =
-        effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")).or_else(|| chat.settings["effort"].as_str().map(String::from));
     let first = json!({
         "type": "start",
         "userMessage": load_message(state, user_msg).await?,
         "assistantMessage": load_message(state, assistant_msg).await?,
     });
+    let job =
+        answer_job(state, user, client, settings, chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, effort, title_after, desktop, command)
+            .await;
+    let (hub, _snap, seq, rx) = chat::start(job);
+    let stream = chat::sse_stream(hub, vec![first], seq, rx);
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
+}
+
+/// What an answer needs (with the cloud environment, when it was asked for).
+async fn answer_job(
+    state: &AppState,
+    user: User,
+    client: Client,
+    settings: crate::settings::Settings,
+    chat: &ChatRow,
+    model: crate::catalog::ModelRow,
+    user_msg: Uuid,
+    assistant_msg: Uuid,
+    web: bool,
+    knowledge: bool,
+    mcp: bool,
+    cloud: bool,
+    effort: Option<String>,
+    title_after: bool,
+    desktop: Option<crate::desktop::Session>,
+    command: Option<String>,
+) -> Job {
+    let effort =
+        effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")).or_else(|| chat.settings["effort"].as_str().map(String::from));
     let project = crate::routes::projects::context(state, &user, chat.project_id).await;
     // the code tools in the cloud environment (none for a summary of the conversation)
     let wants_cloud = cloud && command.is_none() && model.cap("tools");
@@ -590,7 +617,7 @@ async fn stream_answer(
         tracing::warn!(user = %user.id, "a cloud environment was asked for but couldn't be given to the answer");
     }
     let desktop = cloud_session.or(desktop);
-    let job = Job {
+    Job {
         state: state.clone(),
         user,
         client,
@@ -609,10 +636,119 @@ async fn stream_answer(
         desktop,
         cloud_unavailable,
         command,
-    };
-    let (hub, _snap, seq, rx) = chat::start(job);
-    let stream = chat::sse_stream(hub, vec![first], seq, rx);
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
+    }
+}
+
+/// `/continue`: until this time, "continue" is sent whenever an answer of the chat ends
+/// (`settings.continueUntil`), so that long work goes on unattended.
+pub fn continue_until(settings: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    let t = chrono::DateTime::parse_from_rfc3339(settings["continueUntil"].as_str()?).ok()?.with_timezone(&chrono::Utc);
+    (t > chrono::Utc::now()).then_some(t)
+}
+
+/// What `/continue` sends.
+const CONTINUE_TEXT: &str = "continue";
+/// The pause before "continue" goes out: short after an answer that ended, longer after one
+/// that failed (a provider that is down isn't asked again at once).
+const CONTINUE_AFTER_DONE: std::time::Duration = std::time::Duration::from_secs(10);
+const CONTINUE_AFTER_ERROR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// An answer ended: with `/continue` on for its chat, "continue" is sent after it a little later
+/// (unless the person stopped it, wrote something themselves or turned `/continue` off).
+pub fn after_answer(state: AppState, user: User, client: Client, chat_id: Uuid, answer: Uuid) {
+    tokio::spawn(async move {
+        if let Err(e) = continue_after(&state, user, client, chat_id, answer).await {
+            tracing::warn!(chat = %chat_id, "/continue couldn't send \"continue\": {e}");
+            let _ = sqlx::query("UPDATE chats SET settings = settings - 'continueUntil' WHERE id = $1").bind(chat_id).execute(&state.db).await;
+        }
+    });
+}
+
+/// Whether "continue" may follow this answer now.
+async fn continues(state: &AppState, chat_id: Uuid, answer: Uuid) -> ApiResult<Option<(ChatRow, MessageRow)>> {
+    if state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let chat = load_chat(state, chat_id).await?;
+    if chat.deleted_at.is_some() || continue_until(&chat.settings).is_none() || chat.leaf_id != Some(answer) {
+        return Ok(None);
+    }
+    let m = load_message(state, answer).await?;
+    if m.role != "assistant" || matches!(m.status.as_str(), "streaming" | "stopped") {
+        return Ok(None);
+    }
+    Ok(Some((chat, m)))
+}
+
+async fn continue_after(state: &AppState, user: User, client: Client, chat_id: Uuid, answer: Uuid) -> ApiResult<()> {
+    let Some((_, m)) = continues(state, chat_id, answer).await? else { return Ok(()) };
+    tokio::time::sleep(if m.status == "complete" { CONTINUE_AFTER_DONE } else { CONTINUE_AFTER_ERROR }).await;
+    let Some((chat, _)) = continues(state, chat_id, answer).await? else { return Ok(()) };
+    let settings = crate::settings::load(state).await?;
+    let model_id = chat.model_id.or(settings.default_model_id).ok_or_else(|| ApiError::bad("choose a model"))?;
+    let model = crate::catalog::for_user(state, &user, model_id).await?;
+    crate::usage::check(state, &user, &settings).await?;
+    let user_msg = new_id();
+    let assistant_msg = new_id();
+    let mut tx = state.db.begin().await?;
+    sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, content) VALUES ($1, $2, $3, 'user', $4)")
+        .bind(user_msg)
+        .bind(chat_id)
+        .bind(answer)
+        .bind(CONTINUE_TEXT)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, model_id, model_name, status, created_at) VALUES ($1, $2, $3, 'assistant', $4, $5, 'streaming', now() + interval '1 millisecond')")
+        .bind(assistant_msg)
+        .bind(chat_id)
+        .bind(user_msg)
+        .bind(model.id)
+        .bind(&model.model)
+        .execute(&mut *tx)
+        .await?;
+    // only if nobody went on meanwhile (the person, or another replica)
+    let claimed = sqlx::query("UPDATE chats SET leaf_id = $3, updated_at = now() WHERE id = $1 AND leaf_id = $2")
+        .bind(chat_id)
+        .bind(answer)
+        .bind(assistant_msg)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if claimed != 1 {
+        return Ok(());
+    }
+    tx.commit().await?;
+    audit::log(
+        state,
+        Some(&user),
+        Some(&client),
+        "chat.prompt",
+        Some(("chat", chat_id.to_string())),
+        json!({ "messageId": user_msg, "model": model.model, "modelId": model.id, "chars": CONTINUE_TEXT.len(),
+                "content": (settings.audit_content == "full").then_some(CONTINUE_TEXT), "command": "continue" }),
+    )
+    .await;
+    let s = &chat.settings;
+    let flag = |k: &str| s[k].as_bool().unwrap_or(false);
+    let (web, knowledge, mcp, cloud) = (flag("webSearch"), flag("knowledge"), flag("mcp"), flag("cloud"));
+    let job = answer_job(state, user, client, settings, &chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, None, false, None, None).await;
+    chat::start(job);
+    Ok(())
+}
+
+/// After a restart: the chats with `/continue` on go on where they were left.
+pub async fn resume_continues(state: &AppState) -> anyhow::Result<()> {
+    let rows: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT c.id, c.user_id, c.leaf_id FROM chats c JOIN users u ON u.id = c.user_id
+          WHERE c.deleted_at IS NULL AND c.leaf_id IS NOT NULL AND u.status = 'active' AND c.settings ? 'continueUntil'",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    for (chat_id, user_id, leaf) in rows {
+        let user: User = sqlx::query_as("SELECT id, email, name, role, status FROM users WHERE id = $1").bind(user_id).fetch_one(&state.db).await?;
+        after_answer(state.clone(), user, Client::default(), chat_id, leaf);
+    }
+    Ok(())
 }
 
 /// `GET /api/messages/{id}/stream`: follow an answer that is being written (e.g. after a reload).

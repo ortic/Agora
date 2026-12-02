@@ -79,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
             let bind = cli.config.bind;
             let state = AppState::new(cli.config).await?;
             agora::chat::recover(&state).await?;
+            agora::routes::chats::resume_continues(&state).await?;
             agora::maintenance::spawn(&state);
             agora::cloud::spawn(&state);
             let app = agora::routes::router(state.clone());

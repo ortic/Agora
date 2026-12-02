@@ -408,6 +408,23 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - `finish` stores calls still running or asking as `stopped` (shown as such), and an answer
   stopped because the server shuts down as an error saying so, like `recover` does
 
+### Chat: /continue (2026-12-02)
+- `/continue 5h` (or `60m`, `1.5h`, up to 48h; `off`): until then "continue" is sent whenever an
+  answer of the chat ends, so long work goes on unattended. Stored as `settings.continueUntil`
+  of the chat (no migration); the server sends it (`routes::chats::after_answer`, called when an
+  answer ends), so it goes on with the browser closed and, via `resume_continues`, after a restart
+- 10 s after a finished answer, 60 s after a failed one; not after one the person stopped (Stop
+  also turns /continue off), nor when the chat went on otherwise (the leaf is claimed with
+  `UPDATE … WHERE leaf_id = <answer>`, so two replicas or the person can't both go on)
+- If the answer already ended when the command is given, the page sends "continue" at once. An
+  open chat polls `GET /chats/{id}` every 4 s while on and idle to follow answers the server
+  started; a line above the message box shows until when, with Turn off
+- Verified against a throwaway Postgres and a mock OpenAI-compatible provider: a 12 s cadence
+  that ends at the deadline with no client, resume after a restart mid-answer, no continue after
+  Stop; in Chromium: the command, the line, answers appearing, Turn off; no console errors
+- Not covered: the desktop app (no command there); a failing provider is retried every 60 s
+  until the deadline
+
 ### Next
 - Desktop review, server side: a device token is a full account credential (can approve another
   device, create API tokens, use admin routes): restrict what `agd_` tokens may call; group and
