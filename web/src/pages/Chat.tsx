@@ -1388,13 +1388,14 @@ function AssistantMessage(props: { m: Message; modelName?: string; siblings: Mes
   const lastBusy = !!last && (last.type === 'reasoning' || ('status' in last && ['starting', 'running', 'asking'].includes(last.status)))
   const activity = streaming ? m.activity : null
   const waiting = streaming && !m.content && !lastBusy
+  const commands = useMemo(() => backgroundCommands(m.parts), [m.parts])
   return (
     <div className="msg assistant">
       <div className="assistant-head" title={m.modelName ?? undefined}>{props.modelName ?? m.modelName ?? 'Assistant'}</div>
       {m.parts.length > 0 && (
         <div className="parts">
           {m.parts.map((p, i) => (
-            <PartView key={i} p={p} live={streaming && i === m.parts.length - 1 && !m.content} />
+            <PartView key={i} p={p} live={streaming && i === m.parts.length - 1 && !m.content} commands={commands} />
           ))}
         </div>
       )}
@@ -1468,11 +1469,26 @@ function activityText(a: Activity): string {
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v))
 
+/** The commands started in the background (or still running) among these parts, by the id
+ * `command_output` and `stop_command` refer to them with ("… as bg123x45 …" in run_command's output). */
+export function backgroundCommands(parts: Part[]): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const p of parts) {
+    if (p.type !== 'tool' || p.tool !== 'run_command' || !p.output) continue
+    for (const m of p.output.matchAll(/\bas (bg[0-9a-z]+)/g)) map.set(m[1], str(p.input?.command))
+  }
+  return map
+}
+
 /** One line saying what a tool call on the person's computer does. */
-function toolSummary(p: ToolPart): { verb: string; what: string; mono: boolean } {
+function toolSummary(p: ToolPart, commands?: Map<string, string>): { verb: string; what: string; mono: boolean } {
   const i = p.input ?? {}
+  const cmd = () => commands?.get(str(i.id)) || str(i.id)
   switch (p.feature === 'connector' || p.feature === 'mcp' ? '' : p.tool) {
     case 'run_command': return { verb: 'Run', what: str(i.command), mono: true }
+    case 'command_output': return { verb: 'Follow', what: cmd(), mono: true }
+    case 'stop_command': return { verb: 'Stop', what: cmd(), mono: true }
+    case 'collect_files': return { verb: 'Gather files', what: str(i.query) || (Array.isArray(i.terms) ? i.terms.join(', ') : ''), mono: false }
     case 'read_file': return { verb: 'Read', what: str(i.path), mono: true }
     case 'write_file': return { verb: 'Write', what: str(i.path), mono: true }
     case 'edit_file': return { verb: 'Edit', what: str(i.path), mono: true }
@@ -1516,9 +1532,9 @@ function Decide({ id }: { id: string }) {
 }
 
 /** A tool call (on the person's computer through Agora Desktop, or of an MCP server): what it did, and its output when opened. */
-export function ToolPartView({ p }: { p: ToolPart }) {
+export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<string, string> }) {
   const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : Plug
-  const s = toolSummary(p)
+  const s = toolSummary(p, commands)
   const i = p.input ?? {}
   const builtin = p.feature !== 'connector' && p.feature !== 'mcp'
   const failed = p.status !== 'running' && p.status !== 'done'
@@ -1536,6 +1552,19 @@ export function ToolPartView({ p }: { p: ToolPart }) {
         {asking && <Decide id={p.id} />}
         {builtin && p.tool === 'run_command' ? (
           <pre>$ {str(i.command)}</pre>
+        ) : builtin && (p.tool === 'command_output' || p.tool === 'stop_command') ? (
+          <>
+            {commands?.has(str(i.id)) && <pre>$ {commands.get(str(i.id))}</pre>}
+            <div className="faint" style={{ fontSize: 13 }}>
+              {p.tool === 'stop_command' ? 'Ends' : 'Reads what it printed since the last look'} (background command {str(i.id)})
+              {p.tool === 'command_output' && Number(i.waitSecs) > 0 && `, waiting up to ${Number(i.waitSecs)} s for it to end`}
+              {p.tool === 'command_output' && !!i.until && <> or to print <code>{str(i.until)}</code></>}
+            </div>
+          </>
+        ) : builtin && p.tool === 'collect_files' ? (
+          <div className="faint" style={{ fontSize: 13 }}>
+            {[Array.isArray(i.terms) && i.terms.length > 0 && `Terms: ${i.terms.join(', ')}`, Array.isArray(i.paths) && i.paths.length > 0 && `Paths: ${i.paths.join(', ')}`].filter(Boolean).join(' · ')}
+          </div>
         ) : builtin && p.tool === 'edit_file' ? (
           <>
             <pre className="del">{str(i.old)}</pre>
@@ -1572,8 +1601,8 @@ export function ToolPartView({ p }: { p: ToolPart }) {
   )
 }
 
-function PartView({ p, live }: { p: Part; live: boolean }) {
-  if (p.type === 'tool') return <ToolPartView p={p} />
+function PartView({ p, live, commands }: { p: Part; live: boolean; commands?: Map<string, string> }) {
+  if (p.type === 'tool') return <ToolPartView p={p} commands={commands} />
   if (p.type === 'cloud') {
     const where = p.shared ? `the project's environment` : 'your cloud environment'
     return (

@@ -493,3 +493,11 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Desktop: packages and installers, replay of tool results for non-Claude models, calls routed between replicas
 - File attachments (images, PDFs), knowledge bases of Agora's own (pgvector)
 - TOTP/passkeys (port from WikiCraft), SIEM export of audit events, budget alerts
+
+## Chat: readable labels for background-command tool calls
+
+- `command_output` and `stop_command` were shown as "Tool command_output" with raw JSON. They now read
+  "Follow <command>" / "Stop <command>": the command is looked up from the `run_command` in the same
+  answer whose output says "… as bgNNN …" (falls back to the id). Opened, they show `$ command`, the id,
+  and what it waits for (waitSecs / until). `collect_files` reads "Gather files <query>" with terms/paths.
+- Verified: `npm run build`; the id regex against both run_command messages. Not checked in a browser.
