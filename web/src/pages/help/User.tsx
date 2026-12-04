@@ -15,6 +15,7 @@ export function Chatting({ me }: { me: Me }) {
           <li>The sliders icon next to <b>Chats</b> on the left opens the list's menu: search the chats (titles and messages), show only some of them (active, unread, pinned, without a project), group them by day or by project, or mark them all as read. A group can be folded away with a click on its heading. The browser remembers these choices.</li>
           <li>A chat can be renamed, pinned to the top or deleted from its menu. Titles are written automatically after the first answer.</li>
           <li>Chats with news stand out in the list: a spinner while an answer is being written (it goes on when you leave the chat), a dot and a bold title when an answer came in that you haven't opened yet, and a pulsing orange dot when the model waits for you to allow something. The others are shown dimmed.</li>
+          <li>To be told when a chat waits for you, turn on <b>Notifications</b> in your <Link to="/settings">settings</Link>: the browser then shows a notification, also while Agora's tab is in the background (not when no tab is open). A click on it opens the chat.</li>
         </ul>
       </Section>
       <Section title="Changing your mind: edits and branches">

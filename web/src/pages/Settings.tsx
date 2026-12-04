@@ -7,6 +7,7 @@ import { ago, api, num, usd, type Budget, type CloudInfo, type Me } from '../api
 import { gib, StatusBadge } from './Cloud'
 import { applyTheme, Bars, CopyButton, Dialog, ErrorText, getTheme, Meter, type Theme } from '../ui'
 import { Connections } from '../components/Connections'
+import { disableNotifications, enableNotifications, notifying, notifyProblem, useNotifyPrefs } from '../notify'
 import { LANGUAGES, getSpeechPrefs, localVoices, read, setSpeechPrefs, stopReading, useReading } from '../speech'
 
 interface MyUsage {
@@ -98,6 +99,8 @@ export function SettingsPage({ me }: { me: Me }) {
 
         <SpeechSettings me={me} />
 
+        <NotificationSettings />
+
         <h2>Appearance</h2>
         <div className="row">
           {(['system', 'light', 'dark'] as Theme[]).map((t) => (
@@ -117,6 +120,33 @@ export function SettingsPage({ me }: { me: Me }) {
         </div>
       </div>
     </div>
+  )
+}
+
+/** Notifications of the browser when a chat waits for the person (kept in this browser). */
+function NotificationSettings() {
+  const prefs = useNotifyPrefs()
+  const [problem, setProblem] = useState<string | null>(notifyProblem)
+  const on = prefs.waiting && !problem && notifying()
+  return (
+    <>
+      <h2>Notifications</h2>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={!!problem && !prefs.waiting}
+          onChange={async (e) => {
+            if (!e.target.checked) return disableNotifications()
+            if (!(await enableNotifications())) setProblem(notifyProblem() ?? "The browser didn't allow notifications.")
+          }}
+        />
+        Notify me when a chat waits for me (the model wants to run something and needs my OK)
+      </label>
+      <p className="faint" style={{ marginTop: 0, fontSize: 13 }}>
+        In this browser, while Agora is open in a tab (also in the background). {problem}
+      </p>
+    </>
   )
 }
 

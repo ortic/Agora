@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api'
 import { Avatar } from '../ui'
+import { notify, notifying, onNotificationClick } from '../notify'
 
 type Filter = 'all' | 'active' | 'unread' | 'pinned' | 'noProject'
 type Grouping = 'day' | 'project' | 'none'
@@ -252,6 +253,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
     const base = document.title.replace(/^\(\d+\) /, '')
     document.title = waiting.size ? `(${waiting.size}) ${base}` : base
   }, [waiting])
+  useWaitingNotifications(waitingQuery.data ? waiting : null, chats.data)
   return (
     <div className={`shell${navOpen ? ' nav-open' : ''}`} onClick={(e) => navOpen && (e.target as HTMLElement).closest('a') && setNavOpen(false)}>
       <aside className="sidebar" aria-label="Chats">
@@ -407,6 +409,37 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
       {navOpen && <div style={{ position: 'fixed', inset: 0, zIndex: 35 }} onClick={() => setNavOpen(false)} key={location.pathname} />}
     </div>
   )
+}
+
+/**
+ * A notification of the browser for each chat that starts waiting for the person, when they
+ * turned them on (not for the chat they are looking at, nor for what waited already when the
+ * page loaded).
+ */
+function useWaitingNotifications(waiting: Set<string> | null, chats: ChatSummary[] | undefined) {
+  const navigate = useNavigate()
+  const seen = useRef<Set<string> | null>(null)
+  const titles = useRef(chats)
+  titles.current = chats
+  useEffect(() => onNotificationClick((url) => navigate(url)), [navigate])
+  useEffect(() => {
+    if (!waiting) return
+    const before = seen.current
+    seen.current = waiting
+    if (!before || !notifying()) return
+    for (const id of waiting) {
+      if (before.has(id)) continue
+      if (document.visibilityState === 'visible' && document.hasFocus() && window.location.pathname === `/c/${id}`) continue
+      const title = titles.current?.find((c) => c.id === id)?.title
+      notify(
+        title ? `Waiting for you: ${title}` : 'A chat is waiting for you',
+        'The model wants to run something and needs your OK.',
+        `/c/${id}`,
+        `agora-waiting-${id}`,
+        (url) => navigate(url),
+      )
+    }
+  }, [waiting, navigate])
 }
 
 function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: boolean; showProject: boolean }) {

@@ -553,3 +553,20 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   scrolled away → visible, at the end with a smaller viewport: same message, same offset each time.
 - Not checked on a real phone (iOS Safari, Android Chrome): going to the background is simulated
   with a `visibilitychange` event.
+
+## Chat: optional browser notifications when a chat waits for you
+
+- Optional, per browser (Settings → Notifications, off by default, `agora-notify` in localStorage):
+  when a chat starts waiting for the person (a call they have to allow, `/chats/waiting`, polled every
+  4 s also in the background), the browser shows a notification with the chat's title. Not for what
+  already waited when the page loaded, not again while it keeps waiting, not for the chat open in a
+  focused tab. One per chat across tabs (`tag`). Shown through a small service worker
+  (`web/public/notify-sw.js`, caches nothing; phones show notifications only that way); a click
+  focuses an Agora tab and opens the chat there (or opens a new tab). Help text in help/User.tsx.
+- Only while Agora is open in a tab: no Web Push (would need VAPID keys and a server-side sender).
+- Verified: `npm run build`; headless Chromium against the real server with `/chats` and
+  `/chats/waiting` faked (/tmp/pw/notify.mjs): off by default, nothing while off, permission +
+  service worker on turning on, nothing for chats waiting at load, one notification for a new one
+  (the browser's `getNotifications()` lists it), no repeat, the worker's click message opens the
+  chat, nothing after turning off.
+- Not checked: a real click on a system notification (headless has none), phones, Safari/Firefox.

@@ -37,5 +37,9 @@
   stopped (`docker start agora-pg`). For a frontend-only change the existing `target/debug/agora serve` does
   (`AGORA_BIND`, `AGORA_STATIC_DIR=./web/dist`, `AGORA_FETCH_ALLOW_PRIVATE=true` for a mock on 127.0.0.1).
   Sending messages by curl hits the limit of 30 requests a minute.
+- 2026-12-04: port 55433 was taken by another project's container (taskcraft-test-pg), so `agora-pg`
+  couldn't start; a throwaway `--rm` pgvector container on 127.0.0.1:55444 did instead.
+- Notifications check: /tmp/pw/notify.mjs <base> (fakes `/api/chats` and `/api/chats/waiting` with
+  page.route, so no mock model or approval tool needed; account t@example.com on a fresh DB).
 - Reading-position check: /tmp/pw/readpos.mjs (server 8793, DB `agora_pos`, /tmp/mock/llm.py on 18801,
   /tmp/mock/seed.sh makes the chat).
