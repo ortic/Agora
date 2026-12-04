@@ -407,6 +407,27 @@ function SpeechSettings({ me }: { me: Me }) {
           Send what I dictate right away, without checking the text first
         </label>
       )}
+      {input !== 'off' && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={prefs.handsFree} onChange={(e) => change({ handsFree: e.target.checked })} />
+            Hands-free conversations: a button beside the microphone
+          </label>
+          {prefs.handsFree && (
+            <>
+              <p className="muted" style={{ marginBottom: 4 }}>
+                Speak, pause, and it is sent; the answer is read aloud{output === 'off' ? ' (reading aloud is off here)' : ''}, then it listens again, without touching the screen. It ends when you press the button again or nobody speaks for a while.
+              </p>
+              <label className="field" style={{ maxWidth: 320 }}>
+                <span>Pause that ends what you say</span>
+                <select className="input" value={String(prefs.pause)} onChange={(e) => change({ pause: Number(e.target.value) })}>
+                  {[1, 1.5, 2, 3, 4].map((s) => <option key={s} value={String(s)}>{s} seconds</option>)}
+                </select>
+              </label>
+            </>
+          )}
+        </>
+      )}
       {output !== 'off' && (
         <div className="row" style={{ marginTop: 4 }}>
           <button className="btn small" onClick={() => (testing && reading.state !== 'idle' ? stopReading() : read(output, 'sample', sample, null))}>

@@ -331,6 +331,7 @@ details.tool > summary::-webkit-details-marker { display: none; }
 }
 .mic-btn:hover { background: var(--bg-hover); color: var(--text); }
 .mic-btn.on { background: var(--danger); border-color: var(--danger); color: #fff; }
+.mic-btn.talking { background: var(--accent); border-color: var(--accent); color: #fff; }
 .mic-btn:disabled { opacity: 0.45; cursor: default; }
 .dictation { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-soft); padding: 4px 0 2px; min-width: 0; }
 .dictation .heard { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

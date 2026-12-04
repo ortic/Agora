@@ -43,3 +43,9 @@
   page.route, so no mock model or approval tool needed; account t@example.com on a fresh DB).
 - Reading-position check: /tmp/pw/readpos.mjs (server 8793, DB `agora_pos`, /tmp/mock/llm.py on 18801,
   /tmp/mock/seed.sh makes the chat).
+- CI (GitHub) runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+  and tests: run fmt + clippy before committing (CI was red Dec 2-4 from unformatted code).
+- Speech/conversation check: /tmp/pw/talk.mjs <base> (Chromium `--use-file-for-fake-audio-capture=/tmp/mock/mic.wav`,
+  2 s tone + silence; quiet.mjs uses a silent file); mock model + OpenAI audio endpoints /tmp/mock/llm.py;
+  set Admin speech input/output to `provider` via PUT /api/admin/settings. Headless can't test the browser's
+  own SpeechRecognition (needs Google's service).

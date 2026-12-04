@@ -583,3 +583,21 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Cached tokens: DeepSeek's `prompt_cache_hit_tokens` count as cache reads.
 - Verified: `cargo test -p agora llm::` (new test for the body), `npm run build`, clippy.
 - Not checked: against the real DeepSeek API (no key here).
+
+## Hands-free conversation
+
+- Off by default: Settings → Speech "Hands-free conversations" (`handsFree`, kept in the browser)
+  shows the button. A button beside the microphone starts a conversation: it listens, ends the recording by itself
+  after a pause (Settings → Speech: 1–4 s, default 1.5), sends it, reads the answer aloud (whether
+  or not "read every answer" is on), then listens again. Ends with the button, when nobody speaks for
+  ~45–60 s (silent recordings aren't uploaded), on a microphone error, or on leaving the chat pages;
+  it carries over from the start page to the new chat. State lives in `speech.ts` (`useConversation`).
+- Pause detection: the browser's recognition, by the time since its last result; the speech
+  service, by a loudness meter (Web Audio analyser, adaptive noise floor) on the recording.
+- The starting tap unlocks sound for later (one shared `<audio>` element, an AudioContext, an empty
+  utterance: Safari) and takes a screen wake lock while it lasts.
+- Verified: `npm run build`; headless Chromium with a fake microphone file (2 s tone, silence)
+  against the real server with a mock model + mock OpenAI audio endpoints: seven turns without a
+  click (~3.3 s each), new chat carried over, silent microphone ends it after ~60 s without uploads.
+- Not checked: real speech, the browser's own recognition (needs Google's service), phones/Safari,
+  noisy rooms.

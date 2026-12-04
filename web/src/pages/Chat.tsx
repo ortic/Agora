@@ -31,11 +31,12 @@ import {
   Terminal,
   TriangleAlert,
   Wrench,
+  AudioLines,
 } from 'lucide-react'
 import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { CloudMenu } from '../components/CloudMenu'
-import { dictationProblem, getSpeechPrefs, read, stopReading, useDictation, useReading, type SpeechMode } from '../speech'
+import { conversationTurn, dictationProblem, endConversation, getSpeechPrefs, holdConversation, inConversation, QUIET_MS, read, startConversation, stopReading, turn, useConversation, useDictation, useReading, type SpeechMode } from '../speech'
 
 interface ChatData {
   chat: Chat
@@ -406,7 +407,7 @@ export function ChatPage({ me }: { me: Me }) {
       // seen when it finished in front of the person
       if (ev.message.chatId === shownId.current) markRead(ev.message.chatId)
       else qc.invalidateQueries({ queryKey: ['chats'] })
-      if (ev.message.status === 'complete' && ev.message.content && me.speech.output !== 'off' && getSpeechPrefs().autoRead) read(me.speech.output, ev.message.id, ev.message.content)
+      if (ev.message.status === 'complete' && ev.message.content && me.speech.output !== 'off' && (getSpeechPrefs().autoRead || inConversation())) read(me.speech.output, ev.message.id, ev.message.content)
     }
   }, [qc, markRead, me.speech.output])
 
@@ -1274,18 +1275,62 @@ function Composer(props: {
     setFiles([])
   }
   const speech = props.me.speech.input
-  const dictation = useDictation(speech, (said) => {
-    const whole = text.trim() ? `${text.replace(/\s+$/, '')} ${said}` : said
-    if (getSpeechPrefs().autoSend && !props.busy && props.model) {
-      props.onSend(whole, files)
-      setText('')
-      setFiles([])
-    } else {
-      setText(whole)
-      ta.current?.focus()
-    }
-  })
+  const dictation = useDictation(
+    speech,
+    (said) => {
+      const whole = text.trim() ? `${text.replace(/\s+$/, '')} ${said}` : said
+      if (inConversation()) {
+        if (props.model && !props.busy) {
+          props.onSend(whole, files)
+          setText('')
+          setFiles([])
+          conversationTurn('wait')
+        } else {
+          endConversation()
+          setText(whole)
+        }
+        return
+      }
+      if (getSpeechPrefs().autoSend && !props.busy && props.model) {
+        props.onSend(whole, files)
+        setText('')
+        setFiles([])
+      } else {
+        setText(whole)
+        ta.current?.focus()
+      }
+    },
+    // silence: listening goes on, until nobody has spoken for long
+    () => {
+      if (inConversation() && Date.now() - turn.quietSince > QUIET_MS) endConversation('Nobody spoke for a while: the conversation ended.')
+    },
+  )
   const micProblem = speech === 'off' ? null : dictationProblem(speech)
+  // a conversation: listen, send, the answer is read, listen again
+  const talk = useConversation()
+  const reading = useReading()
+  const now = useRef({ busy: props.busy, reading: reading.state, dictating: dictation.state })
+  now.current = { busy: props.busy, reading: reading.state, dictating: dictation.state }
+  useEffect(() => holdConversation(), [])
+  useEffect(() => {
+    if (!talk.on || dictation.state !== 'idle') return
+    // the microphone failed: the error stays in view
+    if (dictation.error) return endConversation()
+    if (talk.phase === 'wait' && props.busy) {
+      turn.sawBusy = true
+      return
+    }
+    if (props.busy || reading.state !== 'idle') return
+    // the answer is finished and read; a message that never got an answer is waited for a while
+    const delay = talk.phase === 'wait' && !turn.sawBusy ? Math.max(0, 30_000 - (Date.now() - turn.waitSince)) : 600
+    const t = window.setTimeout(() => {
+      const n = now.current
+      if (!inConversation() || n.busy || n.reading !== 'idle' || n.dictating !== 'idle') return
+      conversationTurn('listen')
+      dictation.start(true)
+    }, delay)
+    return () => window.clearTimeout(t)
+  }, [talk.on, talk.phase, dictation.state, dictation.error, props.busy, reading.state]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div>
       {!!props.queued?.length && (
@@ -1413,7 +1458,7 @@ function Composer(props: {
           <div className="dictation" role="status">
             {dictation.state === 'recording' && (
               <>
-                <span className="rec-dot" /> Listening… {Math.floor(dictation.seconds / 60)}:{String(Math.floor(dictation.seconds % 60)).padStart(2, '0')}
+                <span className="rec-dot" /> {talk.on ? 'Your turn: listening…' : 'Listening…'} {Math.floor(dictation.seconds / 60)}:{String(Math.floor(dictation.seconds % 60)).padStart(2, '0')}
                 {dictation.heard && <span className="heard">{dictation.heard.length > 90 ? `…${dictation.heard.slice(-90)}` : dictation.heard}</span>}
               </>
             )}
@@ -1423,6 +1468,25 @@ function Composer(props: {
               </>
             )}
             {dictation.state === 'idle' && dictation.error && <span className="error-text">{dictation.error}</span>}
+          </div>
+        )}
+        {dictation.state === 'idle' && !dictation.error && (talk.on || talk.note) && (
+          <div className="dictation" role="status">
+            {!talk.on ? (
+              <span>{talk.note}</span>
+            ) : reading.state !== 'idle' ? (
+              <>
+                <AudioLines size={14} /> Reading the answer; then it's your turn.
+              </>
+            ) : props.busy || (talk.phase === 'wait' && !turn.sawBusy) ? (
+              <>
+                <span className="spinner" /> Waiting for the answer…
+              </>
+            ) : (
+              <>
+                <AudioLines size={14} /> Conversation
+              </>
+            )}
           </div>
         )}
         <div className="bar">
@@ -1509,8 +1573,34 @@ function Composer(props: {
             </select>
           )}
           <div className="grow" />
+          {speech !== 'off' && (talk.on || getSpeechPrefs().handsFree) && (
+            <button
+              className={`mic-btn${talk.on ? ' talking' : ''}`}
+              onClick={() => {
+                if (talk.on) {
+                  endConversation()
+                  dictation.cancel()
+                  stopReading()
+                } else {
+                  startConversation()
+                  dictation.start(true)
+                }
+              }}
+              disabled={!talk.on && (!!micProblem || dictation.state === 'working' || !props.model)}
+              title={
+                talk.on
+                  ? 'End the conversation'
+                  : (micProblem ??
+                    `Conversation: speak, pause, and it is sent; the answer is read aloud${props.me.speech.output === 'off' ? ' (reading aloud is off here)' : ''}, then it listens again. No need to touch the screen.`)
+              }
+              aria-label={talk.on ? 'End the conversation' : 'Start a conversation'}
+              aria-pressed={talk.on}
+            >
+              <AudioLines size={17} />
+            </button>
+          )}
           {speech !== 'off' && dictation.state === 'recording' && (
-            <button className="icon-btn" onClick={dictation.cancel} title="Discard the recording" aria-label="Discard the recording">
+            <button className="icon-btn" onClick={() => (talk.on ? (endConversation(), dictation.cancel()) : dictation.cancel())} title="Discard the recording" aria-label="Discard the recording">
               <X size={17} />
             </button>
           )}
@@ -1522,8 +1612,8 @@ function Composer(props: {
             ) : (
               <button
                 className="mic-btn"
-                onClick={dictation.start}
-                disabled={!!micProblem || dictation.state === 'working'}
+                onClick={() => dictation.start()}
+                disabled={!!micProblem || dictation.state === 'working' || talk.on}
                 title={micProblem ?? (speech === 'browser' ? 'Dictate (your browser recognizes the speech)' : 'Dictate')}
                 aria-label="Dictate"
               >

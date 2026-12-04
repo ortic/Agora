@@ -19,9 +19,13 @@ export interface SpeechPrefs {
   autoRead: boolean
   /** send what was dictated right away */
   autoSend: boolean
+  /** in a conversation: seconds of silence that end what was said */
+  pause: number
+  /** show the button for hands-free conversations */
+  handsFree: boolean
 }
 
-const DEFAULTS: SpeechPrefs = { voice: null, browserVoice: null, language: null, autoRead: false, autoSend: false }
+const DEFAULTS: SpeechPrefs = { voice: null, browserVoice: null, language: null, autoRead: false, autoSend: false, pause: 1.5, handsFree: false }
 
 export function getSpeechPrefs(): SpeechPrefs {
   try {
@@ -200,7 +204,9 @@ async function fetchAudio(text: string, voice: string | null, messageId: string 
 function playBlob(blob: Blob, mine: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob)
-    const audio = new Audio(url)
+    // in a conversation the player unlocked by the tap that started it (Safari plays nothing else unasked)
+    const audio = player ?? new Audio()
+    audio.src = url
     const done = (e?: Error) => {
       URL.revokeObjectURL(url)
       if (e) reject(e)
@@ -253,6 +259,163 @@ export async function read(mode: SpeechMode, id: string, markdown: string, messa
       halt = null
       set({ id, state: 'idle', error: e instanceof Error ? e.message : String(e) })
     }
+  }
+}
+
+// ---- conversation: listen, send, read the answer, listen again, without touching the screen ----
+
+export interface Conversation {
+  on: boolean
+  /** listen: it is the person's turn; wait: a message was sent, its answer is coming or being read */
+  phase: 'listen' | 'wait'
+  /** why it ended by itself */
+  note: string | null
+}
+
+let convo: Conversation = { on: false, phase: 'listen', note: null }
+const convoListeners = new Set<() => void>()
+/** kept across the chat pages a conversation passes (a new chat gets its own page) */
+export const turn = { sawBusy: false, waitSince: 0, quietSince: 0 }
+/** a conversation in which nobody speaks for this long ends */
+export const QUIET_MS = 45_000
+
+function setConvo(next: Conversation) {
+  convo = next
+  for (const l of convoListeners) l()
+}
+
+export function useConversation(): Conversation {
+  return useSyncExternalStore(
+    (l) => {
+      convoListeners.add(l)
+      return () => convoListeners.delete(l)
+    },
+    () => convo,
+  )
+}
+
+export const inConversation = () => convo.on
+
+let audioCtx: AudioContext | null = null
+let player: HTMLAudioElement | null = null
+let wake: { release(): Promise<void> } | null = null
+
+/** 0.1 s of silence, to unlock sound with the tap that starts a conversation */
+function silence(): string {
+  const n = 800
+  const b = new DataView(new ArrayBuffer(44 + n))
+  const s = (o: number, t: string) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)))
+  s(0, 'RIFF')
+  b.setUint32(4, 36 + n, true)
+  s(8, 'WAVE')
+  s(12, 'fmt ')
+  b.setUint32(16, 16, true)
+  b.setUint16(20, 1, true)
+  b.setUint16(22, 1, true)
+  b.setUint32(24, 8000, true)
+  b.setUint32(28, 8000, true)
+  b.setUint16(32, 1, true)
+  b.setUint16(34, 8, true)
+  s(36, 'data')
+  b.setUint32(40, n, true)
+  for (let i = 0; i < n; i++) b.setUint8(44 + i, 128)
+  return URL.createObjectURL(new Blob([b.buffer], { type: 'audio/wav' }))
+}
+
+async function keepAwake() {
+  try {
+    const nav = navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } }
+    wake = (await nav.wakeLock?.request('screen')) ?? null
+  } catch {
+    /* not allowed or not supported: the screen may turn off */
+  }
+}
+if (typeof document !== 'undefined')
+  document.addEventListener('visibilitychange', () => {
+    if (convo.on && document.visibilityState === 'visible') void keepAwake()
+  })
+
+/** Starts a conversation. Call it from a tap: sound, the voice and the microphone's meter are unlocked by it. */
+export function startConversation() {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (Ctx && !audioCtx) audioCtx = new Ctx()
+    void audioCtx?.resume()
+  } catch {
+    audioCtx = null
+  }
+  if (!player) {
+    player = new Audio(silence())
+    player.play().catch(() => {})
+  }
+  if ('speechSynthesis' in window) window.speechSynthesis.speak(new SpeechSynthesisUtterance(''))
+  void keepAwake()
+  turn.quietSince = Date.now()
+  turn.sawBusy = false
+  setConvo({ on: true, phase: 'listen', note: null })
+}
+
+export function endConversation(note: string | null = null) {
+  if (!convo.on) return
+  void wake?.release().catch(() => {})
+  wake = null
+  setConvo({ on: false, phase: 'listen', note })
+}
+
+export function conversationTurn(phase: Conversation['phase']) {
+  if (!convo.on || convo.phase === phase) return
+  if (phase === 'wait') {
+    turn.sawBusy = false
+    turn.waitSince = Date.now()
+  } else turn.quietSince = Date.now()
+  setConvo({ ...convo, phase })
+}
+
+let holders = 0
+/** A message box that carries conversations; when the last one is gone for good (not just a new chat's page), the conversation ends. */
+export function holdConversation(): () => void {
+  holders++
+  return () => {
+    holders--
+    window.setTimeout(() => holders === 0 && endConversation(), 1500)
+  }
+}
+
+/** Watches the microphone's loudness: `onPause` once something was said and it went quiet. Returns what stops watching (null: no meter here). */
+function watchVoice(stream: MediaStream, pauseMs: number, onPause: () => void): { stop: () => void; spoke: () => boolean } | null {
+  if (!audioCtx || audioCtx.state !== 'running') return null
+  const ctx = audioCtx
+  const src = ctx.createMediaStreamSource(stream)
+  const meter = ctx.createAnalyser()
+  meter.fftSize = 2048
+  src.connect(meter)
+  const buf = new Float32Array(meter.fftSize)
+  // the room's noise: a quiet room to begin with (someone may speak at once), follows quiet quickly, loudness slowly
+  let floor = 0.004
+  let voiced = 0
+  let lastVoice = 0
+  const t = window.setInterval(() => {
+    meter.getFloatTimeDomainData(buf)
+    let sum = 0
+    for (const v of buf) sum += v * v
+    const level = Math.sqrt(sum / buf.length)
+    const loud = level > Math.max(0.012, floor * 3)
+    floor = Math.min(0.05, level < floor ? floor * 0.5 + level * 0.5 : floor * 0.98 + level * 0.02)
+    const now = Date.now()
+    if (loud) {
+      voiced += 100
+      lastVoice = now
+    } else if (voiced >= 300 && now - lastVoice > pauseMs) {
+      window.clearInterval(t)
+      onPause()
+    }
+  }, 100)
+  return {
+    stop: () => {
+      window.clearInterval(t)
+      src.disconnect()
+    },
+    spoke: () => voiced >= 300,
   }
 }
 
@@ -317,21 +480,27 @@ export interface Dictation {
   /** what the browser has understood so far (its own recognition only) */
   heard: string
   error: string | null
-  start: () => void
+  /** hands-free: the recording ends by itself when the person pauses (or says nothing for long) */
+  start: (handsFree?: boolean) => void
   /** ends the recording; the text goes to `onText` */
   finish: () => void
   /** ends it and throws the recording away */
   cancel: () => void
 }
 
-/** Records what the person says and hands the text to `onText`. */
-export function useDictation(mode: SpeechMode, onText: (text: string) => void): Dictation {
+/** a hands-free recording in which nothing is said ends after this long */
+const QUIET_SECONDS = 30
+
+/** Records what the person says and hands the text to `onText`; `onNothing`: a hands-free recording ended without words. */
+export function useDictation(mode: SpeechMode, onText: (text: string) => void, onNothing?: () => void): Dictation {
   const [state, setState] = useState<Dictation['state']>('idle')
   const [seconds, setSeconds] = useState(0)
   const [heard, setHeard] = useState('')
   const [error, setError] = useState<string | null>(null)
   const deliver = useRef(onText)
   deliver.current = onText
+  const nothing = useRef(onNothing)
+  nothing.current = onNothing
   // what ends the session in progress: `keep` says whether its text is wanted
   const end = useRef<((keep: boolean) => void) | null>(null)
 
@@ -341,116 +510,147 @@ export function useDictation(mode: SpeechMode, onText: (text: string) => void): 
     setState('idle')
   }, [])
 
-  const start = useCallback(() => {
-    if (end.current || mode === 'off') return
-    const problem = dictationProblem(mode)
-    if (problem) return setError(problem)
-    setError(null)
-    setHeard('')
-    setSeconds(0)
-    stopReading()
-    const began = Date.now()
-    const clock = window.setInterval(() => {
-      const s = (Date.now() - began) / 1000
-      setSeconds(s)
-      if (s >= MAX_SECONDS) end.current?.(true)
-    }, 250)
-    const language = getSpeechPrefs().language
-
-    if (mode === 'browser') {
-      const rec = new (recognitionClass()!)()
-      rec.lang = language ?? navigator.language
-      rec.continuous = true
-      rec.interimResults = true
-      let final = ''
-      let keep = true
-      let failed = false
-      rec.onresult = (e) => {
-        let interim = ''
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const r = e.results[i]!
-          if (r.isFinal) final += r[0]!.transcript
-          else interim += r[0]!.transcript
+  const start = useCallback(
+    (handsFree = false) => {
+      if (end.current || mode === 'off') return
+      const problem = dictationProblem(mode)
+      if (problem) return setError(problem)
+      setError(null)
+      setHeard('')
+      setSeconds(0)
+      stopReading()
+      const began = Date.now()
+      const pauseMs = Math.max(0.5, getSpeechPrefs().pause || 1.5) * 1000
+      // hands-free: when the browser last understood something, and whether anything at all
+      let lastHeard = 0
+      let said = false
+      const clock = window.setInterval(() => {
+        const s = (Date.now() - began) / 1000
+        setSeconds(s)
+        if (s >= MAX_SECONDS) end.current?.(true)
+        else if (handsFree && mode === 'browser') {
+          if (said ? Date.now() - lastHeard > pauseMs : s > QUIET_SECONDS) end.current?.(true)
         }
-        setHeard((final + interim).trim())
-      }
-      rec.onerror = (e) => {
-        // silence and our own stop aren't failures
-        if (e.error === 'no-speech' || e.error === 'aborted') return
-        failed = true
-        fail(e.error)
-      }
-      rec.onend = () => {
-        window.clearInterval(clock)
-        end.current = null
-        setHeard('')
-        if (failed) return
-        setState('idle')
-        if (keep && final.trim()) deliver.current(final.trim())
-      }
-      end.current = (k) => {
-        keep = k
-        if (k) rec.stop()
-        else rec.abort()
-      }
-      setState('recording')
-      try {
-        rec.start()
-      } catch (e) {
-        window.clearInterval(clock)
-        end.current = null
-        fail(e)
-      }
-      return
-    }
+      }, 250)
+      const language = getSpeechPrefs().language
 
-    // the speech service: record, then send the recording
-    let cancelled = false
-    end.current = () => {
-      cancelled = true
-    }
-    setState('recording')
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(
-      (stream) => {
-        const release = () => stream.getTracks().forEach((t) => t.stop())
-        if (cancelled) {
-          release()
-          window.clearInterval(clock)
-          end.current = null
-          return setState('idle')
-        }
-        const type = RECORDING_TYPES.find((t) => MediaRecorder.isTypeSupported(t))
-        const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
-        const chunks: Blob[] = []
+      if (mode === 'browser') {
+        const rec = new (recognitionClass()!)()
+        rec.lang = language ?? navigator.language
+        rec.continuous = true
+        rec.interimResults = true
+        let final = ''
         let keep = true
-        rec.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data)
-        rec.onstop = () => {
-          release()
+        let failed = false
+        rec.onresult = (e) => {
+          let interim = ''
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            const r = e.results[i]!
+            if (r.isFinal) final += r[0]!.transcript
+            else interim += r[0]!.transcript
+          }
+          lastHeard = Date.now()
+          said = !!(final + interim).trim()
+          setHeard((final + interim).trim())
+        }
+        rec.onerror = (e) => {
+          // silence and our own stop aren't failures
+          if (e.error === 'no-speech' || e.error === 'aborted') return
+          failed = true
+          fail(e.error)
+        }
+        rec.onend = () => {
           window.clearInterval(clock)
           end.current = null
-          const length = (Date.now() - began) / 1000
-          const blob = new Blob(chunks, { type: rec.mimeType || type || 'audio/webm' })
-          if (!keep || blob.size === 0) return setState('idle')
-          setState('working')
-          transcribe(blob, length, language).then((text) => {
-            setState('idle')
-            if (text.trim()) deliver.current(text.trim())
-            else setError('Nothing was understood.')
-          }, fail)
+          setHeard('')
+          if (failed) return
+          setState('idle')
+          if (keep && final.trim()) deliver.current(final.trim())
+          else if (keep && handsFree) nothing.current?.()
         }
         end.current = (k) => {
           keep = k
-          if (rec.state !== 'inactive') rec.stop()
+          if (k) rec.stop()
+          else rec.abort()
         }
-        rec.start()
-      },
-      (e) => {
-        window.clearInterval(clock)
-        end.current = null
-        fail(e)
-      },
-    )
-  }, [mode, fail])
+        setState('recording')
+        try {
+          rec.start()
+        } catch (e) {
+          window.clearInterval(clock)
+          end.current = null
+          fail(e)
+        }
+        return
+      }
+
+      // the speech service: record, then send the recording
+      let cancelled = false
+      end.current = () => {
+        cancelled = true
+      }
+      setState('recording')
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(
+        (stream) => {
+          const release = () => stream.getTracks().forEach((t) => t.stop())
+          if (cancelled) {
+            release()
+            window.clearInterval(clock)
+            end.current = null
+            return setState('idle')
+          }
+          const type = RECORDING_TYPES.find((t) => MediaRecorder.isTypeSupported(t))
+          const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
+          const chunks: Blob[] = []
+          let keep = true
+          // hands-free: the microphone's loudness tells when the person paused
+          const voice = handsFree ? watchVoice(stream, pauseMs, () => end.current?.(true)) : null
+          const quiet = voice
+            ? window.setTimeout(() => {
+                if (!voice.spoke()) {
+                  keep = false
+                  if (rec.state !== 'inactive') rec.stop()
+                }
+              }, QUIET_SECONDS * 1000)
+            : 0
+          rec.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data)
+          rec.onstop = () => {
+            release()
+            voice?.stop()
+            window.clearTimeout(quiet)
+            window.clearInterval(clock)
+            end.current = null
+            const length = (Date.now() - began) / 1000
+            const blob = new Blob(chunks, { type: rec.mimeType || type || 'audio/webm' })
+            if (!keep || blob.size === 0) {
+              setState('idle')
+              // said nothing: not sent to be written down
+              if (handsFree && voice && !voice.spoke()) nothing.current?.()
+              return
+            }
+            setState('working')
+            transcribe(blob, length, language).then((text) => {
+              setState('idle')
+              if (text.trim()) deliver.current(text.trim())
+              else if (handsFree) nothing.current?.()
+              else setError('Nothing was understood.')
+            }, fail)
+          }
+          end.current = (k) => {
+            keep = k
+            if (rec.state !== 'inactive') rec.stop()
+          }
+          rec.start()
+        },
+        (e) => {
+          window.clearInterval(clock)
+          end.current = null
+          fail(e)
+        },
+      )
+    },
+    [mode, fail],
+  )
 
   const finish = useCallback(() => end.current?.(true), [])
   const cancel = useCallback(() => end.current?.(false), [])

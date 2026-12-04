@@ -44,7 +44,7 @@ export function Chatting({ me }: { me: Me }) {
           <li><b>Tools:</b> if your organization connected services (MCP servers), a toggle with their name lets the model use them. Each call shows in the answer; where your organization wants it, the call waits until you press Allow or Decline. In a project you can choose, per server, that its read-only tools or all its tools run without asking in your own chats there (the project's page, <i>Tools of the organization</i>), unless an administrator set the server to always ask.</li>
           {me.speech.input !== 'off' && (
             <li>
-              <b>Dictation:</b> the microphone in the message box records what you say; the check mark ends it and the text appears in the box for you to correct and send.
+              <b>Dictation:</b> the microphone in the message box records what you say; the check mark ends it and the text appears in the box for you to correct and send. <b>Conversation</b> (turn it on in Settings → Speech): a button beside the microphone talks hands-free: speak, pause, and what you said is sent; the answer is read aloud, then it listens again, with no need to touch the screen (the screen stays on). Press it again to end; it also ends when nobody speaks for about a minute. The same settings set how long a pause ends what you say.
               {me.speech.input === 'browser' ? ' Your browser recognizes the speech (Chrome, Edge and Safari can; depending on the browser the audio goes to its maker for that).' : ' The recording goes to your organization’s speech service, counts toward your budget and is recorded.'}
             </li>
           )}

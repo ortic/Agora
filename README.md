@@ -56,7 +56,7 @@ when they roll such a tool out.
 - Private network addresses are never fetched (DNS checked and pinned, redirects re-checked); block list for domains
 
 **Speech**
-- **Dictation** (a microphone in the message box) and **answers read aloud** (a speaker under each answer; optionally every answer by itself)
+- **Dictation** (a microphone in the message box) and **answers read aloud** (a speaker under each answer; optionally every answer by itself), and an optional hands-free **conversation** mode, turned on in the settings (speak, pause: it is sent, the answer is read aloud, it listens again)
 - Each is off, done by the browser itself (no setup; the computer's own voices, the browser's speech recognition), or done by a **speech service**: any OpenAI-compatible provider with `/audio/transcriptions` and `/audio/speech` (OpenAI, or Whisper and Kokoro/Piper on your own server through Speaches or LocalAI)
 - Through a speech service it is priced (per minute, per million characters), counts toward budgets and is recorded in the audit log; recordings are not stored
 
