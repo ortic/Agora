@@ -39,7 +39,7 @@ when they roll such a tool out.
 **Models**
 - **Claude** through the Anthropic Messages API: adaptive thinking, effort levels, prompt caching, server-side fallback on declined requests, Claude's own web search
 - **Claude Code** (`claude -p` on the server) as a model, with Agora's tools only (also in cloud environments); images and PDFs too
-- **Any OpenAI-compatible API**: OpenAI, Azure-style gateways, LiteLLM, OpenRouter, and models in your own network: **Ollama, vLLM, llama.cpp, LM Studio, LocalAI**
+- **Any OpenAI-compatible API**: OpenAI, DeepSeek, Azure-style gateways, LiteLLM, OpenRouter, and models in your own network: **Ollama, vLLM, llama.cpp, LM Studio, LocalAI**
 - Model discovery (`/models`), list prices for Claude filled in automatically, your own prices for the rest
 - Access per model: everyone, or selected groups; per-model instructions, default effort, temperature
 

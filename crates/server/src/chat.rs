@@ -380,7 +380,7 @@ fn approx_tokens(messages: &[Msg]) -> i64 {
             Msg::Plain { content, .. } => content
                 .iter()
                 .map(|b| match b {
-                    Block::Text(t) => t.len(),
+                    Block::Text(t) | Block::Reasoning(t) => t.len(),
                     Block::Image { .. } => 6000,
                     Block::Document { data, .. } => data.len() / 8,
                     Block::ToolUse { input, .. } => input.to_string().len() + 40,
@@ -833,7 +833,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
                 let assistant_turn = match &o.raw_content {
                     Some(blocks) => Msg::AnthropicRaw { messages: vec![json!({ "role": "assistant", "content": blocks })], fallback_text: o.text.clone() },
                     None => {
-                        let mut content = vec![Block::Text(o.text.clone())];
+                        let mut content = vec![Block::Reasoning(o.reasoning.clone()), Block::Text(o.text.clone())];
                         content.extend(o.tool_calls.iter().map(|c| Block::ToolUse { id: c.id.clone(), name: c.name.clone(), input: c.input.clone() }));
                         Msg::Plain { role: Role::Assistant, content }
                     }
@@ -999,7 +999,7 @@ fn run_agent<'a>(job: &'a Job, hub: &'a Hub, call: &'a ToolCall, t: &'a Tooling<
                     messages.push(match &o.raw_content {
                         Some(blocks) => Msg::AnthropicRaw { messages: vec![json!({ "role": "assistant", "content": blocks })], fallback_text: o.text.clone() },
                         None => {
-                            let mut content = vec![Block::Text(o.text.clone())];
+                            let mut content = vec![Block::Reasoning(o.reasoning.clone()), Block::Text(o.text.clone())];
                             content.extend(o.tool_calls.iter().map(|c| Block::ToolUse { id: c.id.clone(), name: c.name.clone(), input: c.input.clone() }));
                             Msg::Plain { role: Role::Assistant, content }
                         }

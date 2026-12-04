@@ -15,6 +15,7 @@ const FALLBACK_MODELS: [&str; 5] = ["claude-fable-5-2", "claude-fable-5-1", "cla
 fn block_json(b: &Block) -> Option<Value> {
     Some(match b {
         Block::Text(t) if t.trim().is_empty() => return None,
+        Block::Reasoning(_) => return None,
         Block::Text(t) => json!({ "type": "text", "text": t }),
         Block::Image { media_type, data } => json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } }),
         Block::ToolUse { id, name, input } => json!({ "type": "tool_use", "id": id, "name": name, "input": input }),
@@ -259,7 +260,7 @@ pub async fn stream(
     if stop == Stop::Other("incomplete".into()) {
         return Err(LlmError::Http("the model's answer broke off".into()));
     }
-    Ok(Outcome { text, tool_calls, stop, usage, model, raw_content: Some(blocks) })
+    Ok(Outcome { text, tool_calls, stop, usage, model, reasoning: String::new(), raw_content: Some(blocks) })
 }
 
 fn append(block: &mut Value, field: &str, s: &str) {

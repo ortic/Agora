@@ -56,6 +56,9 @@ pub enum Role {
 #[derive(Debug, Clone)]
 pub enum Block {
     Text(String),
+    /// the reasoning a model gave before its tool calls, sent back within the same turn
+    /// (DeepSeek's thinking mode requires it as `reasoning_content`; others leave it out)
+    Reasoning(String),
     /// base64 image
     Image {
         media_type: String,
@@ -233,6 +236,8 @@ pub struct Outcome {
     pub usage: Usage,
     /// the model that answered, as the provider reports it
     pub model: String,
+    /// OpenAI-compatible: the reasoning streamed as a separate field
+    pub reasoning: String,
     /// Anthropic: the assistant content blocks as returned (to send back unchanged)
     pub raw_content: Option<Vec<Value>>,
 }

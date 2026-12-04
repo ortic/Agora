@@ -14,7 +14,13 @@ fn text_of(blocks: &[Block]) -> String {
     blocks.iter().filter_map(|b| if let Block::Text(t) = b { Some(t.as_str()) } else { None }).collect::<Vec<_>>().join("\n\n")
 }
 
-pub fn messages_json(system: Option<&str>, msgs: &[Msg]) -> Vec<Value> {
+/// DeepSeek's thinking mode wants the reasoning before tool calls back within the turn (it
+/// rejects the request without it); other servers get no field they may not know.
+fn wants_reasoning_back(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("deepseek")
+}
+
+pub fn messages_json(system: Option<&str>, msgs: &[Msg], reasoning_back: bool) -> Vec<Value> {
     let mut out = Vec::new();
     if let Some(s) = system.filter(|s| !s.trim().is_empty()) {
         out.push(json!({ "role": "system", "content": s }));
@@ -35,6 +41,12 @@ pub fn messages_json(system: Option<&str>, msgs: &[Msg]) -> Vec<Value> {
                 let mut msg = json!({ "role": "assistant", "content": text_of(content) });
                 if !calls.is_empty() {
                     msg["tool_calls"] = json!(calls);
+                }
+                if reasoning_back {
+                    let r: String = content.iter().filter_map(|b| if let Block::Reasoning(r) = b { Some(r.as_str()) } else { None }).collect();
+                    if !r.is_empty() {
+                        msg["reasoning_content"] = json!(r);
+                    }
                 }
                 out.push(msg);
             }
@@ -84,7 +96,7 @@ pub fn messages_json(system: Option<&str>, msgs: &[Msg]) -> Vec<Value> {
 pub fn body(req: &Request) -> Value {
     let mut body = json!({
         "model": req.model,
-        "messages": messages_json(req.system.as_deref(), &req.messages),
+        "messages": messages_json(req.system.as_deref(), &req.messages, wants_reasoning_back(&req.model)),
         "stream": true,
         "stream_options": { "include_usage": true },
     });
@@ -149,6 +161,7 @@ pub async fn stream(
     let mut reader = Reader::new(resp, ep.timeout_secs);
     let mut splitter = ThinkSplitter::default();
     let mut text = String::new();
+    let mut reasoning = String::new();
     let mut calls: BTreeMap<u64, PartialCall> = BTreeMap::new();
     let mut usage = Usage::default();
     let mut finish: Option<String> = None;
@@ -170,7 +183,8 @@ pub async fn stream(
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             let prompt = u["prompt_tokens"].as_i64().unwrap_or(0);
-            let cached = u["prompt_tokens_details"]["cached_tokens"].as_i64().unwrap_or(0);
+            // DeepSeek reports its cache as `prompt_cache_hit_tokens`
+            let cached = u["prompt_tokens_details"]["cached_tokens"].as_i64().or(u["prompt_cache_hit_tokens"].as_i64()).unwrap_or(0);
             usage.input = (prompt - cached).max(0);
             usage.cache_read = cached;
             usage.output = u["completion_tokens"].as_i64().unwrap_or(0);
@@ -180,6 +194,7 @@ pub async fn stream(
         // reasoning as a separate field (DeepSeek, vLLM, Ollama, OpenRouter use one of these names)
         for f in ["reasoning_content", "reasoning"] {
             if let Some(r) = d[f].as_str().filter(|r| !r.is_empty()) {
+                reasoning.push_str(r);
                 on_event(Event::Reasoning(r.to_string()));
             }
         }
@@ -248,7 +263,7 @@ pub async fn stream(
         Some("tool_calls") => Stop::End,
         Some(other) => Stop::Other(other.to_string()),
     };
-    Ok(Outcome { text, tool_calls, stop, usage, model, raw_content: None })
+    Ok(Outcome { text, tool_calls, stop, usage, model, reasoning, raw_content: None })
 }
 
 pub async fn list_models(http: &reqwest::Client, ep: &Endpoint) -> Result<Vec<Discovered>, LlmError> {
@@ -344,11 +359,23 @@ mod tests {
             Msg::Plain { role: Role::User, content: vec![Block::ToolResult { id: "c1".into(), content: "r".into(), is_error: false, media: vec![] }] },
             Msg::AnthropicRaw { messages: vec![], fallback_text: "earlier answer".into() },
         ];
-        let out = messages_json(Some("sys"), &msgs);
+        let out = messages_json(Some("sys"), &msgs, false);
         assert_eq!(out[0]["role"], "system");
         assert_eq!(out[1]["content"][0]["image_url"]["url"], "data:image/png;base64,AAA");
         assert_eq!(out[2]["tool_calls"][0]["function"]["arguments"], "{\"query\":\"x\"}");
         assert_eq!(out[3]["role"], "tool");
         assert_eq!(out[4]["content"], "earlier answer");
+    }
+
+    #[test]
+    fn deepseek_gets_its_reasoning_back() {
+        let turn = Msg::Plain {
+            role: Role::Assistant,
+            content: vec![Block::Reasoning("let me look".into()), Block::Text(String::new()), Block::ToolUse { id: "c1".into(), name: "f".into(), input: json!({}) }],
+        };
+        let req = Request { model: "deepseek-reasoner".into(), messages: vec![turn.clone()], ..Default::default() };
+        assert_eq!(body(&req)["messages"][0]["reasoning_content"], "let me look");
+        let req = Request { model: "gpt-5".into(), messages: vec![turn], ..Default::default() };
+        assert!(body(&req)["messages"][0].get("reasoning_content").is_none());
     }
 }

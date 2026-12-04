@@ -570,3 +570,16 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   (the browser's `getNotifications()` lists it), no repeat, the worker's click message opens the
   chat, nothing after turning off.
 - Not checked: a real click on a system notification (headless has none), phones, Safari/Firefox.
+
+## DeepSeek
+
+- DeepSeek works as an OpenAI-compatible provider; Admin → Models has a "DeepSeek" preset
+  (`https://api.deepseek.com/v1`), the help page and README name it.
+- Its thinking mode returns 400 in a tool loop unless the assistant turn carries its
+  `reasoning_content` back. The OpenAI adapter now keeps the streamed reasoning (`Outcome.reasoning`),
+  the tool loops (chat and sub-agents) put it in the assistant turn as `Block::Reasoning`, and it is
+  sent as `reasoning_content` only to models whose name contains "deepseek" (also through OpenRouter or
+  vLLM); others and Anthropic leave it out. Not stored: later turns get no old reasoning, as DeepSeek asks.
+- Cached tokens: DeepSeek's `prompt_cache_hit_tokens` count as cache reads.
+- Verified: `cargo test -p agora llm::` (new test for the body), `npm run build`, clippy.
+- Not checked: against the real DeepSeek API (no key here).

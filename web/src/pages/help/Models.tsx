@@ -183,7 +183,7 @@ export function Models({ admin }: { admin: boolean }) {
 
       <Way id="other" title="Other hosted services" state={state((p) => p.kind === 'openai' && !local(p.baseUrl))}>
         <p>
-          OpenAI, OpenRouter, an Azure gateway, LiteLLM and similar services speak the same OpenAI-compatible API as Ollama. Connect them under <Link to="/admin/models">Models</Link> with their address (up to and including <code>/v1</code>) and key. Agora's tool loop, budgets and records work the same; Claude-only features such as the shown thought process and prompt caching don't apply.
+          OpenAI, DeepSeek (<code>https://api.deepseek.com/v1</code>), OpenRouter, an Azure gateway, LiteLLM and similar services speak the same OpenAI-compatible API as Ollama. Connect them under <Link to="/admin/models">Models</Link> with their address (up to and including <code>/v1</code>) and key. Agora's tool loop, budgets and records work the same; Claude-only features such as the shown thought process and prompt caching don't apply.
         </p>
       </Way>
 

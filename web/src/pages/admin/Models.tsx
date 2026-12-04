@@ -52,6 +52,7 @@ const PRESETS = [
   { label: 'Anthropic (Claude)', kind: 'anthropic', name: 'Anthropic', baseUrl: '' },
   { label: 'Claude Code on this server (claude -p)', kind: 'claude_code', name: 'Claude Code', baseUrl: '' },
   { label: 'OpenAI', kind: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+  { label: 'DeepSeek', kind: 'openai', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
   { label: 'Ollama on this machine', kind: 'openai', name: 'Ollama (local)', baseUrl: 'http://127.0.0.1:11434/v1' },
   { label: 'vLLM / llama.cpp / LM Studio', kind: 'openai', name: 'Local server', baseUrl: 'http://127.0.0.1:8000/v1' },
   { label: 'Other OpenAI-compatible (LiteLLM, OpenRouter, Azure gateway…)', kind: 'openai', name: '', baseUrl: '' },
