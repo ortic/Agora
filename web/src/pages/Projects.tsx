@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, FolderKanban, Image, MessageSquarePlus, Plus, Server, Trash2, Upload, Users } from 'lucide-react'
-import { ago, api, canAdmin, plural, type ChatSummary, type Me, type CloudEnv, type CloudInfo, type Project, type ProjectPrefs, type ProjectSummary } from '../api'
+import { FileText, FolderKanban, Image, MessageSquarePlus, Plug, Plus, Server, Trash2, Upload, Users } from 'lucide-react'
+import { ago, api, canAdmin, plural, type ChatSummary, type Me, type CloudEnv, type CloudInfo, type McpChoice, type McpServerInfo, type Project, type ProjectPrefs, type ProjectSummary } from '../api'
 import { Dialog, ErrorText } from '../ui'
 
 const size = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1000))} kB`)
@@ -122,6 +122,7 @@ export function ProjectPage({ me }: { me: Me }) {
   const removeFile = useMutation({ mutationFn: (file: string) => api.del<Project>(`/projects/${id}/files/${file}`), onSuccess: done })
   const picker = useRef<HTMLInputElement>(null)
   const cloud = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
+  const mcpServers = useQuery({ queryKey: ['mcp-servers'], queryFn: () => api.get<McpServerInfo[]>('/mcp-servers'), staleTime: 60_000 })
   const setPrefs = useMutation({ mutationFn: (b: Partial<ProjectPrefs>) => api.put<Project>(`/projects/${id}/prefs`, b), onSuccess: done })
 
   async function upload(files: FileList | File[]) {
@@ -312,6 +313,15 @@ export function ProjectPage({ me }: { me: Me }) {
           </>
         )}
 
+        {!!mcpServers.data?.length && (
+          <>
+            <h2><Plug size={16} style={{ verticalAlign: -2 }} /> Tools of the organization</h2>
+            <p className="muted" style={{ marginTop: 0 }}>For your own chats in this project: which calls of the organization's MCP servers run without asking you first.</p>
+            <McpPrefs servers={mcpServers.data} prefs={p.prefs} saving={setPrefs.isPending} onSave={(autoMcp) => setPrefs.mutate({ autoMcp })} />
+            <ErrorText error={setPrefs.error} />
+          </>
+        )}
+
         {p.mine && (
           <>
             <h2><Users size={16} style={{ verticalAlign: -2 }} /> Sharing</h2>
@@ -446,6 +456,34 @@ function ServerPrefs({ prefs, ask, personalAuto, saving, onSave }: { prefs: Proj
           {prefs.autoCommands === 'all' && <div className="banner" style={{ marginTop: 6 }}>Every command the model chooses runs in the environment without you seeing it first.</div>}
         </>
       ) : null}
+    </div>
+  )
+}
+
+/** Per MCP server the person may use: which of its calls run without asking in their chats of the project. */
+function McpPrefs({ servers, prefs, saving, onSave }: { servers: McpServerInfo[]; prefs: ProjectPrefs; saving: boolean; onSave: (b: Record<string, McpChoice>) => void }) {
+  return (
+    <div>
+      {servers.map((s) => (
+        <label key={s.id} className="field">
+          <span>{s.name}</span>
+          {s.approval === 'auto' ? (
+            <div className="muted">Runs without asking (set by an administrator).</div>
+          ) : s.approval === 'always' ? (
+            <div className="muted">Asks before each call (set by an administrator).</div>
+          ) : (
+            <select className="input" value={prefs.autoMcp?.[s.id] ?? 'ask'} disabled={saving} onChange={(e) => onSave({ [s.id]: e.target.value as McpChoice })}>
+              <option value="ask">Ask: I confirm each call</option>
+              <option value="read">Read-only tools run without asking (those the server marks so)</option>
+              <option value="all">All its tools run without asking</option>
+            </select>
+          )}
+          {s.description && <div className="hint">{s.description}</div>}
+        </label>
+      ))}
+      {servers.some((s) => prefs.autoMcp?.[s.id] === 'all' && s.approval === 'ask') && (
+        <div className="banner">Every call the model chooses on a server set to <b>All</b> runs without you seeing it first, including those that change or send something.</div>
+      )}
     </div>
   )
 }

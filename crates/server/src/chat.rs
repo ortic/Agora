@@ -617,7 +617,11 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let mut tools = tool_defs(engine, fetch);
     let sources = if job.knowledge && job.model.cap("tools") { crate::connectors::linked(&state, job.user.id).await.unwrap_or_default() } else { vec![] };
     tools.extend(sources.iter().map(crate::connectors::tool_def));
-    let mcp = if job.mcp && job.model.cap("tools") { crate::mcp::tools_for(&state, job.user.id).await } else { vec![] };
+    let mcp = if job.mcp && job.model.cap("tools") {
+        crate::mcp::tools_for(&state, job.user.id, &job.project.as_ref().map(|p| p.prefs.mcp.clone()).unwrap_or_default()).await
+    } else {
+        vec![]
+    };
     tools.extend(mcp.iter().filter(|t| !tools.iter().any(|x| x.name == t.def.name)).map(|t| t.def.clone()).collect::<Vec<_>>());
     // tools on the person's computer; ours win when a name is taken
     let desktop = job.desktop.as_ref().filter(|_| job.model.cap("tools"));

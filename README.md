@@ -47,7 +47,7 @@ when they roll such a tool out.
 - **WikiCraft** as a knowledge source: the model searches the wiki while answering (hybrid keyword + semantic retrieval) and cites the pages
 
 **Tools of your services (MCP)**
-- **MCP servers** the Agora server connects to (at a URL, or a program it starts): their tools in every chat, the web app included, for the groups you choose; only the tools you allow; optionally each call confirmed by the person in the chat; every call recorded
+- **MCP servers** the Agora server connects to (at a URL, or a program it starts): their tools in every chat, the web app included, for the groups you choose; only the tools you allow; optionally each call confirmed by the person in the chat (who may let a server's read-only tools, or all of them, run without asking in a project of theirs, unless it always asks); every call recorded
 - Everyone connects their **own read-only token**, so the wiki's permissions apply to every search: Agora never sees a page the person couldn't open
 
 **Web search, tracked**
@@ -200,7 +200,7 @@ connects to.
 | **Kind** | an MCP server at a URL (streamable HTTP), or a program the server starts (stdio: command and arguments) |
 | **Headers / environment** | credentials (`Authorization: Bearer …`, `API_KEY=…`): stored encrypted, never shown again; everyone who may use the server acts with them |
 | **Tools** | *Check the connection* lists the server's tools; all of them, or only the ones you tick |
-| **Before a tool runs** | the person allows each call in the chat, or calls run without asking |
+| **Before a tool runs** | the person allows each call in the chat (they may choose per project, for their own chats, that the server's read-only tools or all its tools run without asking); the person allows each call, always; or calls run without asking |
 | **Who may use it** | everyone, or chosen groups |
 
 People get a toggle with the server's name (or *Tools*) in the message box. Calls show in the

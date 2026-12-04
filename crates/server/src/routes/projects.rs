@@ -77,6 +77,8 @@ pub struct Prefs {
     pub env_id: Option<Uuid>,
     /// what runs in the cloud environment without asking them first
     pub auto: crate::cloud::auto::Auto,
+    /// which calls of MCP servers run without asking them first
+    pub mcp: crate::mcp::Choices,
 }
 
 /// An environment named for a project (`""`: none): one the person may work in.
@@ -97,20 +99,33 @@ impl Prefs {
         json!({
             "cloudDefault": self.cloud_default, "envId": self.env_id, "autoFiles": self.auto.files,
             "autoCommands": if self.auto.commands.is_empty() { "none" } else { self.auto.commands.as_str() }, "autoAllow": self.auto.allow,
+            "autoMcp": self.mcp,
         })
     }
 }
 
 async fn prefs(state: &AppState, user: Uuid, project: Uuid) -> Result<Prefs, sqlx::Error> {
-    let row: Option<(bool, bool, String, Vec<String>, Option<Uuid>)> =
-        sqlx::query_as("SELECT cloud_default, auto_files, auto_commands, auto_allow, env_id FROM project_prefs WHERE project_id = $1 AND user_id = $2")
-            .bind(project)
-            .bind(user)
-            .fetch_optional(&state.db)
-            .await?;
+    #[allow(clippy::type_complexity)]
+    let row: Option<(bool, bool, String, Vec<String>, Option<Uuid>, Value)> = sqlx::query_as(
+        "SELECT cloud_default, auto_files, auto_commands, auto_allow, env_id, auto_mcp FROM project_prefs WHERE project_id = $1 AND user_id = $2",
+    )
+    .bind(project)
+    .bind(user)
+    .fetch_optional(&state.db)
+    .await?;
     Ok(row
-        .map(|(cloud_default, files, commands, allow, env_id)| Prefs { cloud_default, env_id, auto: crate::cloud::auto::Auto { files, commands, allow } })
+        .map(|(cloud_default, files, commands, allow, env_id, mcp)| Prefs {
+            cloud_default,
+            env_id,
+            auto: crate::cloud::auto::Auto { files, commands, allow },
+            mcp: clean_mcp(serde_json::from_value(mcp).unwrap_or_default()),
+        })
         .unwrap_or_default())
+}
+
+/// Keeps the choices that let something run (`read`, `all`); the others are the default, asking.
+fn clean_mcp(choices: crate::mcp::Choices) -> crate::mcp::Choices {
+    choices.into_iter().filter(|(_, c)| matches!(c.as_str(), "read" | "all")).take(crate::mcp::MAX_CHOICES).collect()
 }
 
 #[derive(Deserialize)]
@@ -122,6 +137,8 @@ pub struct PrefsIn {
     auto_files: Option<bool>,
     auto_commands: Option<String>,
     auto_allow: Option<Vec<String>>,
+    /// per MCP server (its id): ask, read or all; the servers not given keep their choice
+    auto_mcp: Option<std::collections::BTreeMap<Uuid, String>>,
 }
 
 /// `PUT /api/projects/{id}/prefs`: what the person wants for their own chats in the project
@@ -156,13 +173,23 @@ pub async fn set_prefs(
         }
         now.auto.allow = crate::cloud::auto::clean_rules(a);
     }
+    if let Some(m) = req.auto_mcp {
+        if m.len() > crate::mcp::MAX_CHOICES {
+            return Err(ApiError::bad("too many MCP servers"));
+        }
+        if m.values().any(|c| !matches!(c.as_str(), "ask" | "read" | "all")) {
+            return Err(ApiError::bad("autoMcp choices are ask, read or all"));
+        }
+        now.mcp.extend(m);
+        now.mcp = clean_mcp(std::mem::take(&mut now.mcp));
+    }
     if now.auto.commands.is_empty() {
         now.auto.commands = "none".into();
     }
     sqlx::query(
-        "INSERT INTO project_prefs (project_id, user_id, cloud_default, auto_files, auto_commands, auto_allow, env_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "INSERT INTO project_prefs (project_id, user_id, cloud_default, auto_files, auto_commands, auto_allow, env_id, auto_mcp) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (project_id, user_id) DO UPDATE
-            SET cloud_default = $3, auto_files = $4, auto_commands = $5, auto_allow = $6, env_id = $7, updated_at = now()",
+            SET cloud_default = $3, auto_files = $4, auto_commands = $5, auto_allow = $6, env_id = $7, auto_mcp = $8, updated_at = now()",
     )
     .bind(id)
     .bind(user.id)
@@ -171,6 +198,7 @@ pub async fn set_prefs(
     .bind(&now.auto.commands)
     .bind(&now.auto.allow)
     .bind(now.env_id)
+    .bind(json!(now.mcp))
     .execute(&state.db)
     .await?;
     let mut detail = now.json();

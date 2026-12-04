@@ -180,7 +180,12 @@ export interface ProjectPrefs {
   /** and commands: none, those beginning like one of autoAllow, or all */
   autoCommands: 'none' | 'listed' | 'all'
   autoAllow: string[]
+  /** per MCP server (its id), the calls that run without asking: its read-only tools or all (servers not named ask) */
+  autoMcp: Record<string, McpChoice>
 }
+
+/** What runs without asking of an MCP server, in a person's chats of a project. */
+export type McpChoice = 'ask' | 'read' | 'all'
 
 export interface Project extends Omit<ProjectSummary, 'chats' | 'files' | 'cloudDefault' | 'myEnvId'> {
   instructions: string
@@ -433,7 +438,8 @@ export interface McpServerInfo {
   id: string
   name: string
   description: string | null
-  approval: 'ask' | 'auto'
+  /** ask: people may choose per project not to be asked; always: they can't */
+  approval: 'ask' | 'auto' | 'always'
 }
 
 export interface ConnectorInfo {

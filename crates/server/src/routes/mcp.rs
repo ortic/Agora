@@ -177,7 +177,7 @@ pub async fn admin_create(State(state): State<AppState>, AdminUser(admin): Admin
     let kind = req.kind.as_deref().unwrap_or("mcp_http");
     check_stdio(&state, kind)?;
     let config = mcp::clean_config(kind, req.config.as_ref().unwrap_or(&Value::Null)).map_err(ApiError::bad)?;
-    choice("approval", req.approval.as_deref(), &["ask", "auto"])?;
+    choice("approval", req.approval.as_deref(), &["ask", "auto", "always"])?;
     choice("access", req.access.as_deref(), &["all", "groups"])?;
     let secrets = merged_secrets(&state, None, &req).await?;
     let id = new_id();
@@ -224,7 +224,7 @@ pub async fn admin_update(
     let stored: Option<String> = sqlx::query_scalar("SELECT kind FROM mcp_servers WHERE id = $1").bind(id).fetch_optional(&state.db).await?;
     let kind = req.kind.clone().unwrap_or(stored.ok_or(ApiError::NotFound("MCP server"))?);
     check_stdio(&state, &kind)?;
-    choice("approval", req.approval.as_deref(), &["ask", "auto"])?;
+    choice("approval", req.approval.as_deref(), &["ask", "auto", "always"])?;
     choice("access", req.access.as_deref(), &["all", "groups"])?;
     let config = match &req.config {
         Some(c) => Some(mcp::clean_config(&kind, c).map_err(ApiError::bad)?),

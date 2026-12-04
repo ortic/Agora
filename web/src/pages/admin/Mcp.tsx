@@ -14,7 +14,7 @@ interface McpServer {
   envKeys: string[]
   headerKeys: string[]
   tools: string[]
-  approval: 'ask' | 'auto'
+  approval: 'ask' | 'auto' | 'always'
   enabled: boolean
   access: 'all' | 'groups'
   groupIds: string[]
@@ -58,7 +58,7 @@ export function McpAdmin({ admin }: { admin: boolean }) {
                       </td>
                       <td>
                         {c.access === 'all' ? <span className="badge accent">everyone</span> : <span className="badge warn">{c.groupIds.length} groups</span>}{' '}
-                        <span className="badge">{c.approval === 'ask' ? 'asks first' : 'runs without asking'}</span>
+                        <span className="badge">{c.approval === 'auto' ? 'runs without asking' : c.approval === 'always' ? 'always asks first' : 'asks first'}</span>
                       </td>
                       <td className="faint">{c.tools.length ? `${plural(c.tools.length, 'tool')} allowed` : 'all its tools'}</td>
                       <td style={{ textAlign: 'right' }}><button className="btn small ghost" onClick={() => setEditing(c)}>Edit</button></td>
@@ -247,7 +247,8 @@ function ServerDialog({ c, groups, onClose }: { c: McpServer | null; groups: Gro
         <label className="field">
           <span>Before a tool runs</span>
           <select className="input" value={f.approval} onChange={(e) => setF({ ...f, approval: e.target.value as McpServer['approval'] })}>
-            <option value="ask">The person allows each call in the chat</option>
+            <option value="ask">The person allows each call (they may choose per project not to be asked)</option>
+            <option value="always">The person allows each call, always</option>
             <option value="auto">Run without asking</option>
           </select>
         </label>

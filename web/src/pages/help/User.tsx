@@ -41,7 +41,7 @@ export function Chatting({ me }: { me: Me }) {
           <li><b>Images and PDFs:</b> the Attach button, or drop or paste them into the message box. Up to 8 files, images up to 5 MB, 20 MB per message. The button is off for models that can't read them.</li>
           {me.webSearch && <li><b>Web search:</b> with the toggle on, the model decides when to search and which pages to open, and cites them. Searches and page reads are recorded.</li>}
           <li><b>Knowledge sources:</b> if your organization connected a wiki, connect it for yourself once under <Link to="/settings">Settings &amp; usage</Link> with a read-only token of your own. A toggle with the wiki's name then lets the model search it with your permissions.</li>
-          <li><b>Tools:</b> if your organization connected services (MCP servers), a toggle with their name lets the model use them. Each call shows in the answer; where your organization wants it, the call waits until you press Allow or Decline.</li>
+          <li><b>Tools:</b> if your organization connected services (MCP servers), a toggle with their name lets the model use them. Each call shows in the answer; where your organization wants it, the call waits until you press Allow or Decline. In a project you can choose, per server, that its read-only tools or all its tools run without asking in your own chats there (the project's page, <i>Tools of the organization</i>), unless an administrator set the server to always ask.</li>
           {me.speech.input !== 'off' && (
             <li>
               <b>Dictation:</b> the microphone in the message box records what you say; the check mark ends it and the text appears in the box for you to correct and send.

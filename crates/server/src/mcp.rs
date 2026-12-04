@@ -76,6 +76,7 @@ pub struct Def {
     pub secrets: Secrets,
     /// allowed tools (empty: all)
     pub tools: Vec<String>,
+    /// ask (people may choose per project not to be asked) | auto | always (asks, whatever they chose)
     pub approval: String,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -492,6 +493,23 @@ impl Pool {
 
 // ---- tools for an answer --------------------------------------------------------------------
 
+/// What a person lets run without asking in their chats of a project, per server: `read` (the
+/// tools the server marks read-only) or `all`. Servers not named ask.
+pub type Choices = std::collections::BTreeMap<Uuid, String>;
+
+/// Most servers a person can choose for in one project.
+pub const MAX_CHOICES: usize = 200;
+
+/// Whether a call runs without asking: the server doesn't want people asked, or it lets them
+/// choose and they chose this tool.
+pub fn runs_unasked(server_approval: &str, choice: Option<&str>, read_only: bool) -> bool {
+    match server_approval {
+        "auto" => true,
+        "ask" => matches!((choice, read_only), (Some("all"), _) | (Some("read"), true)),
+        _ => false,
+    }
+}
+
 /// One tool of an MCP server a model may call in an answer.
 #[derive(Debug, Clone)]
 pub struct McpTool {
@@ -500,14 +518,15 @@ pub struct McpTool {
     pub server_name: String,
     /// the server's own name for the tool
     pub remote_name: String,
-    /// ask | auto
+    /// ask | auto (for this person and chat: their choices for its project are applied)
     pub approval: String,
     pub read_only: bool,
 }
 
 /// The tools of the servers `user` may use, starting them when needed. A server that can't be
-/// started is left out (and logged).
-pub async fn tools_for(state: &AppState, user: Uuid) -> Vec<McpTool> {
+/// started is left out (and logged). `choices`: what they let run without asking in the chat's
+/// project.
+pub async fn tools_for(state: &AppState, user: Uuid, choices: &Choices) -> Vec<McpTool> {
     let defs = match granted(state, user).await {
         Ok(d) => d,
         Err(e) => {
@@ -540,7 +559,7 @@ pub async fn tools_for(state: &AppState, user: Uuid) -> Vec<McpTool> {
                 server: d.id,
                 server_name: d.name.clone(),
                 remote_name: t.name.clone(),
-                approval: d.approval.clone(),
+                approval: if runs_unasked(&d.approval, choices.get(&d.id).map(String::as_str), t.read_only) { "auto" } else { "ask" }.into(),
                 read_only: t.read_only,
             });
         }
@@ -669,5 +688,18 @@ done"#;
         assert!(clean_config("mcp_http", &json!({ "url": "ftp://x" })).is_err());
         assert_eq!(clean_config("mcp_http", &json!({ "url": " https://x/mcp ", "headers": {} })).unwrap(), json!({ "url": "https://x/mcp" }));
         assert!(clean_config("mcp_stdio", &json!({ "args": [] })).is_err());
+    }
+
+    #[test]
+    fn project_choices() {
+        // the server's own setting first
+        assert!(runs_unasked("auto", None, false));
+        assert!(!runs_unasked("ask", None, true));
+        assert!(!runs_unasked("always", Some("all"), true));
+        // then what the person chose for the project
+        assert!(runs_unasked("ask", Some("all"), false));
+        assert!(runs_unasked("ask", Some("read"), true));
+        assert!(!runs_unasked("ask", Some("read"), false));
+        assert!(!runs_unasked("ask", Some("ask"), true));
     }
 }
