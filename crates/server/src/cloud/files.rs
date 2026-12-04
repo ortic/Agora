@@ -81,7 +81,7 @@ async fn run(vm: &Vm, script: &str, args: &[&str], stdin: Option<&[u8]>, timeout
         return Ok(r.stdout);
     }
     // `sh: 1: cd: can't cd to x` → `can't cd to x`; `rm: cannot remove 'x': …` stays
-    let msg = r.stderr.lines().map(|l| l.trim_start_matches("sh: 1: ").trim()).filter(|l| !l.is_empty()).last().unwrap_or("it failed").to_string();
+    let msg = r.stderr.lines().map(|l| l.trim_start_matches("sh: 1: ").trim()).rfind(|l| !l.is_empty()).unwrap_or("it failed").to_string();
     Err((r.code, msg))
 }
 

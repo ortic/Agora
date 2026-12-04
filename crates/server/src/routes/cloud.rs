@@ -348,10 +348,10 @@ pub async fn delete_port(
             .await?;
     let (name, port, guest_port, kind) = row.ok_or(ApiError::NotFound("port"))?;
     let vm = cloud::vm(&state, env.id);
-    if vm.pid().is_some() {
-        if let Err(e) = vm.hostfwd_remove(port as u16).await {
-            tracing::warn!(port, "the forward can't be taken off: {e}");
-        }
+    if vm.pid().is_some()
+        && let Err(e) = vm.hostfwd_remove(port as u16).await
+    {
+        tracing::warn!(port, "the forward can't be taken off: {e}");
     }
     cloud::ports::unpublish(&state, port, &kind).await;
     audit::log(

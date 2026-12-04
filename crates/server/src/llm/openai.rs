@@ -371,7 +371,11 @@ mod tests {
     fn deepseek_gets_its_reasoning_back() {
         let turn = Msg::Plain {
             role: Role::Assistant,
-            content: vec![Block::Reasoning("let me look".into()), Block::Text(String::new()), Block::ToolUse { id: "c1".into(), name: "f".into(), input: json!({}) }],
+            content: vec![
+                Block::Reasoning("let me look".into()),
+                Block::Text(String::new()),
+                Block::ToolUse { id: "c1".into(), name: "f".into(), input: json!({}) },
+            ],
         };
         let req = Request { model: "deepseek-reasoner".into(), messages: vec![turn.clone()], ..Default::default() };
         assert_eq!(body(&req)["messages"][0]["reasoning_content"], "let me look");

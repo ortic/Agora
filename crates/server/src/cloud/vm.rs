@@ -87,10 +87,14 @@ async fn gpu_node(cfg: &crate::config::Config, qemu: &str) -> Option<String> {
         }
     };
     // (QEMU's OpenGL parts are a package of their own on some systems)
-    let help = async |flag: &str| tokio::process::Command::new(qemu).args([flag, "help"]).output().await.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let help = async |flag: &str| {
+        tokio::process::Command::new(qemu).args([flag, "help"]).output().await.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
     if !help("-device").await.contains(GPU_DEVICE) || !help("-display").await.contains("egl-headless") {
         if cfg.cloud_gpu.trim() != "auto" {
-            tracing::warn!("AGORA_CLOUD_GPU: this QEMU can't share a graphics card (no {GPU_DEVICE} or no egl-headless display); environments start without one");
+            tracing::warn!(
+                "AGORA_CLOUD_GPU: this QEMU can't share a graphics card (no {GPU_DEVICE} or no egl-headless display); environments start without one"
+            );
         }
         return None;
     }
