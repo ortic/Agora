@@ -536,3 +536,20 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   bottom while streaming; "Show earlier" moves nothing on screen. Script: /tmp/pw/longchat.mjs.
 - Not done: the server still sends the whole chat (all branches, tool outputs) in one response;
   find-in-page only sees the messages shown.
+
+## Chat: the reading position survives a trip to another app (phone)
+
+- Coming back to a long chat on a phone, the thread stood somewhere else: the browser had either
+  reloaded the page (it then opened at the end, with only the newest 30 messages) or laid it out anew
+  (other viewport height, off-screen messages measured again) while nothing held the position.
+- Now the chat notes the first message in view and where its top stands (`agora.pos.<chat>` in
+  sessionStorage, written 250 ms after scrolling and when the page is hidden). Returning to the page
+  scrolls back to it (again after two frames and 350 ms, for layout that settles late); a reload
+  shows enough earlier messages to include it and scrolls there, unless the chat went on since
+  (another leaf): then it opens at the end. A thread following its end stays at the end, also when
+  its height changes (address bar, keyboard: `ResizeObserver`). Messages carry `data-mid`.
+- Verified: `npm run build`; headless Chromium at 390x844 on a 60-message chat
+  (/tmp/pw/readpos.mjs): reload in the middle and among the earlier messages, hidden → resized and
+  scrolled away → visible, at the end with a smaller viewport: same message, same offset each time.
+- Not checked on a real phone (iOS Safari, Android Chrome): going to the background is simulated
+  with a `visibilitychange` event.

@@ -33,3 +33,9 @@
   earlier"); /tmp/perf/gen.py makes a 400-message chat as SQL, /tmp/perf/mock_llm.py streams slowly.
   Old vs new frontend side by side: two servers with `AGORA_STATIC_DIR` on different ports. A DB copied
   from another (`createdb -T`) has provider keys of another `AGORA_SECRET_KEY`: null `api_key_enc`.
+- /tmp is emptied when the environment restarts (the scripts named above are gone then) and `agora-pg` is
+  stopped (`docker start agora-pg`). For a frontend-only change the existing `target/debug/agora serve` does
+  (`AGORA_BIND`, `AGORA_STATIC_DIR=./web/dist`, `AGORA_FETCH_ALLOW_PRIVATE=true` for a mock on 127.0.0.1).
+  Sending messages by curl hits the limit of 30 requests a minute.
+- Reading-position check: /tmp/pw/readpos.mjs (server 8793, DB `agora_pos`, /tmp/mock/llm.py on 18801,
+  /tmp/mock/seed.sh makes the chat).

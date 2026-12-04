@@ -86,6 +86,31 @@ function saveQueue(chat: string | undefined, q: ChatQueue) {
   }
 }
 
+/** Where the person was reading in a chat: kept for the tab, so a page the phone reloads in the background comes back there. */
+interface ReadPos {
+  /** the last message of the chat when this was noted: a chat that went on since opens at its end */
+  leaf: string | null
+  /** the first message in view and where its top was, in px below the top of the thread; null: at the end */
+  at: { id: string; top: number } | null
+}
+const posKey = (chat: string) => `agora.pos.${chat}`
+function loadPos(chat: string): ReadPos | null {
+  try {
+    const stored = sessionStorage.getItem(posKey(chat))
+    if (stored) return JSON.parse(stored) as ReadPos
+  } catch {
+    // nothing stored, or unreadable
+  }
+  return null
+}
+function savePos(chat: string, pos: ReadPos) {
+  try {
+    sessionStorage.setItem(posKey(chat), JSON.stringify(pos))
+  } catch {
+    // storage unavailable
+  }
+}
+
 const ATTACHABLE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf']
 
 /** How long pieces of a streamed answer are gathered before the page shows them. */
@@ -256,6 +281,12 @@ export function ChatPage({ me }: { me: Me }) {
     if (id) api.patch(`/chats/${id}`, { settings: { cloudEnv: env } }).catch((e) => setError(e instanceof Error ? e.message : String(e)))
   }
   const loadedFor = useRef<string | null>(null)
+  const threadRef = useRef<HTMLDivElement>(null)
+  /** whether the thread follows its end (the reader didn't scroll up) */
+  const stick = useRef(true)
+  /** a reading position still to be scrolled to */
+  const restore = useRef<{ id: string; top: number } | null>(null)
+  const [shownCount, setShownCount] = useState(SHOWN_STEP)
   const shownId = useRef(id)
   shownId.current = id
   // the chat list points out chats with answers the person hasn't seen yet
@@ -271,6 +302,22 @@ export function ChatPage({ me }: { me: Me }) {
     const c = data.data.chat
     setMessages(Object.fromEntries(data.data.messages.map((m) => [m.id, m])))
     setLeafId(c.leafId)
+    // back where the person was reading (the page was reloaded), if the chat didn't go on since
+    const pos = loadPos(c.id)
+    if (pos?.at && pos.leaf === c.leafId) {
+      const byId = new Map(data.data.messages.map((m) => [m.id, m]))
+      let depth = 1
+      let cur = c.leafId ? byId.get(c.leafId) : undefined
+      while (cur && cur.id !== pos.at.id && depth <= byId.size) {
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined
+        depth++
+      }
+      if (cur) {
+        stick.current = false
+        restore.current = pos.at
+        setShownCount((n) => Math.max(n, depth))
+      }
+    }
     setTitle(c.title)
     setModelId(c.modelId)
     setWebSearch(!!c.settings.webSearch)
@@ -558,15 +605,12 @@ export function ChatPage({ me }: { me: Me }) {
   }
 
   // keep the newest text in view while it streams, unless the reader scrolled up
-  const threadRef = useRef<HTMLDivElement>(null)
-  const stick = useRef(true)
   useLayoutEffect(() => {
     const el = threadRef.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [path])
 
   // a long chat shows its newest messages; earlier ones on request (starting at a message of the person)
-  const [shownCount, setShownCount] = useState(SHOWN_STEP)
   let hidden = Math.max(0, path.length - shownCount)
   while (hidden > 0 && path[hidden]?.role !== 'user') hidden--
   const shown = hidden ? path.slice(hidden) : path
@@ -582,6 +626,103 @@ export function ChatPage({ me }: { me: Me }) {
     if (el && keepBottom.current !== null) el.scrollTop = el.scrollHeight - keepBottom.current
     keepBottom.current = null
   }, [shownCount])
+
+  // The reading position: the first message in view and where it stands. Noted while reading, and put
+  // back when the page returns from the background: a phone may have laid the page out anew by then
+  // (other viewport height, messages off screen measured again) or reloaded it altogether.
+  const leafRef = useRef(leafId)
+  leafRef.current = leafId
+  const posTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** set while a position is being put back: scrolling in that time is not the reader's */
+  const holding = useRef<ReadPos | null>(null)
+  function readPos(): ReadPos | null {
+    const el = threadRef.current
+    if (!el || loadedFor.current !== id) return null
+    if (stick.current) return { leaf: leafRef.current, at: null }
+    const top = el.getBoundingClientRect().top
+    for (const msg of el.querySelectorAll<HTMLElement>('[data-mid]')) {
+      const r = msg.getBoundingClientRect()
+      if (r.bottom > top) return { leaf: leafRef.current, at: { id: msg.dataset.mid!, top: r.top - top } }
+    }
+    return null
+  }
+  function notePos() {
+    if (posTimer.current) clearTimeout(posTimer.current)
+    posTimer.current = null
+    const pos = holding.current ?? readPos()
+    if (id && pos) savePos(id, pos)
+    return pos
+  }
+  function scrollToPos(at: ReadPos['at']) {
+    const el = threadRef.current
+    if (!el) return false
+    if (!at) {
+      el.scrollTop = el.scrollHeight
+      return true
+    }
+    const msg = el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(at.id)}"]`)
+    if (!msg) return false
+    el.scrollTop += msg.getBoundingClientRect().top - el.getBoundingClientRect().top - at.top
+    return true
+  }
+  /** Scrolls to a position, and again once the messages around it are laid out. */
+  function putBack(pos: ReadPos) {
+    if (!scrollToPos(pos.at)) return
+    holding.current = pos
+    stick.current = !pos.at
+    const again = () => holding.current === pos && scrollToPos(pos.at)
+    requestAnimationFrame(() => requestAnimationFrame(again))
+    setTimeout(() => {
+      again()
+      if (holding.current === pos) holding.current = null
+    }, 350)
+  }
+  const posFns = useRef({ notePos, putBack })
+  posFns.current = { notePos, putBack }
+  // after a reload: once the message read last is on the page
+  useLayoutEffect(() => {
+    const at = restore.current
+    if (!at || !threadRef.current?.querySelector(`[data-mid="${CSS.escape(at.id)}"]`)) return
+    restore.current = null
+    putBack({ leaf: leafRef.current, at })
+  }, [path, shownCount]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let left: ReadPos | null = null
+    const leave = () => {
+      if (document.visibilityState === 'hidden') left = posFns.current.notePos()
+    }
+    const back = () => {
+      if (document.visibilityState !== 'visible' || !left) return
+      const pos = left
+      left = null
+      posFns.current.putBack(pos)
+    }
+    const pagehide = () => void posFns.current.notePos()
+    document.addEventListener('visibilitychange', leave)
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('pageshow', back)
+    window.addEventListener('pagehide', pagehide)
+    return () => {
+      document.removeEventListener('visibilitychange', leave)
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('pageshow', back)
+      window.removeEventListener('pagehide', pagehide)
+      posFns.current.notePos()
+    }
+  }, [])
+  // the thread got another height (the phone's address bar, the keyboard, a growing composer): its end stays in view
+  useEffect(() => {
+    const el = threadRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let height = el.clientHeight
+    const ro = new ResizeObserver(() => {
+      if (el.clientHeight === height) return
+      height = el.clientHeight
+      if (stick.current) el.scrollTop = el.scrollHeight
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [id, path.length > 0]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the same functions for every render, so messages that didn't change aren't drawn again
   const latest = useRef({ switchBranch, send, regenerate })
@@ -889,7 +1030,9 @@ export function ChatPage({ me }: { me: Me }) {
             ref={threadRef}
             onScroll={(e) => {
               const el = e.currentTarget
+              if (holding.current) return
               stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+              posTimer.current ??= setTimeout(notePos, 250)
             }}
           >
             <div className="thread-inner">
@@ -1437,7 +1580,7 @@ const UserMessage = memo(function UserMessage({ m, siblings, onSwitch, onEdit, b
   const [text, setText] = useState(m.content)
   if (editing) {
     return (
-      <div className="msg user">
+      <div className="msg user" data-mid={m.id}>
         <div className="msg-edit">
           <textarea className="input" value={text} onChange={(e) => setText(e.target.value)} autoFocus aria-label="Edit message" />
           <div className="row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
@@ -1458,7 +1601,7 @@ const UserMessage = memo(function UserMessage({ m, siblings, onSwitch, onEdit, b
     )
   }
   return (
-    <div className={`msg user${settled ? ' settled' : ''}`}>
+    <div className={`msg user${settled ? ' settled' : ''}`} data-mid={m.id}>
       {m.parts.some((p) => p.type === 'attachment') && (
         <div className="row" style={{ flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end', marginBottom: 4 }}>
           {m.parts.map((p) =>
@@ -1498,7 +1641,7 @@ const AssistantMessage = memo(function AssistantMessage(props: { m: Message; mod
   const waiting = streaming && !m.content && !lastBusy
   const commands = useMemo(() => backgroundCommands(m.parts), [m.parts])
   return (
-    <div className={`msg assistant${props.settled ? ' settled' : ''}`}>
+    <div className={`msg assistant${props.settled ? ' settled' : ''}`} data-mid={props.m.id}>
       <div className="assistant-head" title={m.modelName ?? undefined}>{props.modelName ?? m.modelName ?? 'Assistant'}</div>
       {m.parts.length > 0 && (
         <div className="parts">
