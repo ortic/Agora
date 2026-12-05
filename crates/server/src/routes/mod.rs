@@ -12,7 +12,7 @@ pub mod speech;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 
 use crate::app::AppState;
 
@@ -42,6 +42,7 @@ pub fn api() -> Router<AppState> {
         .route("/chats/{id}", get(chats::get).patch(chats::update).delete(chats::delete))
         .route("/chats/{id}/messages", post(chats::send))
         .route("/chats/{id}/regenerate", post(chats::regenerate))
+        .route("/chats/{id}/schedule", put(crate::schedule::set).delete(crate::schedule::remove))
         .route("/messages/{id}/stream", get(chats::follow))
         .route("/messages/{id}/stop", post(chats::stop))
         .route("/attachments/{id}", get(chats::attachment))

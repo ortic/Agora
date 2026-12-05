@@ -30,6 +30,7 @@ when they roll such a tool out.
 - Chat list with search, pinning, renaming and automatic titles, grouped by day or project, filtered (active, unread, pinned); chats with an answer being written, an answer not read yet or a tool call waiting for you stand out
 - **Commands** in the message box (`/model`, `/effort`, `/project`, `/server`, `/web`, `/new`, `/retry`, `/export`, …); messages typed while an answer is written are queued and sent after it
 - **`/continue 5h`**: "continue" is sent whenever an answer ends, until then, by the server (also with the browser closed and across restarts), for long unattended work
+- **`/schedule`**: repeating tasks: `/schedule weekdays 08:00 <prompt>` (or `daily`, `mon,thu 09:30`, `every 2h`, …) sends the prompt in that chat on a schedule, by the server, in the person's time zone; scheduled chats are marked in the chat list, which asks before deleting one
 - **Pictures**: images returned by tools shown in the chat, `svg` and `mermaid` code blocks drawn
 - Per-chat instructions; light and dark theme; works on phones (an answer stream that breaks off reconnects)
 - **Projects**: chats that belong together, with instructions and files (text, images, PDFs) the model gets with every message; private, or shared with everyone or with groups (the others start chats of their own in it); optionally with its repository and the cloud environment its chats work in

@@ -139,6 +139,22 @@ export interface ChatSummary {
   answering: boolean
   /** an answer came in since the person last opened the chat */
   unread: boolean
+  /** `/schedule`: the chat's prompt is sent on a schedule */
+  schedule?: ScheduleInfo | null
+}
+
+/** A chat's schedule (`/schedule`): its prompt is sent by the server at these times. */
+export interface ScheduleInfo {
+  /** e.g. `daily at 08:00`, `every 30 minutes` */
+  label: string
+  /** the next run (ISO time) */
+  next: string
+  prompt: string
+  /** the time zone times of day are in */
+  tz: string
+  lastRun?: string | null
+  /** why the last run didn't happen or failed */
+  lastError?: string | null
 }
 
 export interface ProjectSummary {
@@ -206,7 +222,7 @@ export interface Chat {
   modelId: string | null
   systemPrompt: string | null
   projectId: string | null
-  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; /** the cloud environment the chat works in */ cloudEnv?: string | null; effort?: string; /** `/continue` is on until then (ISO time) */ continueUntil?: string | null }
+  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; /** the cloud environment the chat works in */ cloudEnv?: string | null; effort?: string; /** `/continue` is on until then (ISO time) */ continueUntil?: string | null; schedule?: ScheduleInfo | null }
   leafId: string | null
   pinned: boolean
   createdAt: string

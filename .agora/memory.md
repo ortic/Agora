@@ -49,3 +49,6 @@
   2 s tone + silence; quiet.mjs uses a silent file); mock model + OpenAI audio endpoints /tmp/mock/llm.py;
   set Admin speech input/output to `provider` via PUT /api/admin/settings. Headless can't test the browser's
   own SpeechRecognition (needs Google's service).
+- Schedule check: /tmp/pw/schedule.mjs + schedule2.mjs (server 8795, throwaway pg `agora-sched-pg` on 55444, mock
+  /tmp/mock/llm.py 18810). To make a schedule due, set `settings.schedule.next` in RFC 3339 (`to_char(... 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`):
+  Postgres' own timestamp text doesn't parse and the server removes the schedule as unreadable.

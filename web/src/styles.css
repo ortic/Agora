@@ -173,6 +173,9 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
 /* nothing new in the chat: shown dimmed, so the ones with news stand out */
 .chat-item.quiet:not(.active) { color: var(--text-soft); }
 .chat-item.unread .title { font-weight: 600; margin-left: 4px; }
+.chat-item .schedule-icon { flex: none; margin-right: 6px; color: var(--accent-text); }
+.chat-item .schedule-icon.failed { color: var(--danger); }
+.chat-item.unread .schedule-icon { margin-right: 0; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
 .chat-item .spinner { width: 12px; height: 12px; flex-shrink: 0; margin-right: 4px; }
 .chat-item input { flex: 1; height: 26px; border: 1px solid var(--accent); border-radius: 6px; padding: 0 6px; background: var(--bg); }

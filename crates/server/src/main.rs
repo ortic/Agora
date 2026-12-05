@@ -81,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
             agora::chat::recover(&state).await?;
             agora::routes::chats::resume_continues(&state).await?;
             agora::maintenance::spawn(&state);
+            agora::schedule::spawn(&state);
             agora::cloud::spawn(&state);
             let app = agora::routes::router(state.clone());
             let listener = tokio::net::TcpListener::bind(bind).await?;

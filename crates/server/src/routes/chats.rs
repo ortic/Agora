@@ -83,7 +83,7 @@ pub async fn load_chat(state: &AppState, id: Uuid) -> ApiResult<ChatRow> {
 }
 
 /// The person's own chat (deleted chats are gone for them).
-async fn own_chat(state: &AppState, user: &User, id: Uuid) -> ApiResult<ChatRow> {
+pub(crate) async fn own_chat(state: &AppState, user: &User, id: Uuid) -> ApiResult<ChatRow> {
     let c = load_chat(state, id).await?;
     if c.user_id != user.id || c.deleted_at.is_some() {
         return Err(ApiError::NotFound("chat"));
@@ -104,11 +104,12 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let pattern =
         q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
-    type Row = (Uuid, String, bool, Option<Uuid>, chrono::DateTime<chrono::Utc>, Option<Uuid>, Option<String>, bool, bool);
+    type Row = (Uuid, String, bool, Option<Uuid>, chrono::DateTime<chrono::Utc>, Option<Uuid>, Option<String>, bool, bool, Option<Value>);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT c.id, c.title, c.pinned, c.model_id, c.updated_at, c.project_id, p.name,
                 EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.status = 'streaming'),
-                c.answered_at IS NOT NULL AND (c.read_at IS NULL OR c.answered_at > c.read_at)
+                c.answered_at IS NOT NULL AND (c.read_at IS NULL OR c.answered_at > c.read_at),
+                c.settings->'schedule'
            FROM chats c LEFT JOIN projects p ON p.id = c.project_id
           WHERE c.user_id = $1 AND c.deleted_at IS NULL AND ($5::uuid IS NULL OR c.project_id = $5)
             AND ($2::text IS NULL OR c.title ILIKE $2 OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.content ILIKE $2))
@@ -124,10 +125,12 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     .await?;
     Ok(Json(json!(
         rows.iter()
-            .map(|(id, title, pinned, model, at, project, project_name, answering, unread)| json!({
+            .map(|(id, title, pinned, model, at, project, project_name, answering, unread, schedule)| json!({
                 "id": id, "title": title, "pinned": pinned, "modelId": model, "updatedAt": at, "projectId": project, "project": project_name,
                 // an answer is being written / came in since the person last opened the chat
                 "answering": answering, "unread": unread,
+                // `/schedule`: what it is and when it runs next
+                "schedule": schedule.as_ref().map(crate::schedule::summary),
             }))
             .collect::<Vec<_>>()
     )))
@@ -253,7 +256,8 @@ pub async fn update(
     }
     if let Some(Value::Object(s)) = &req.settings {
         let mut merged = chat.settings.as_object().cloned().unwrap_or_default();
-        merged.extend(s.clone());
+        // a schedule is set through its own route (`/chats/{id}/schedule`), which checks it
+        merged.extend(s.clone().into_iter().filter(|(k, _)| k != crate::schedule::KEY));
         sqlx::query("UPDATE chats SET settings = $2 WHERE id = $1").bind(id).bind(Value::Object(merged)).execute(&state.db).await?;
     }
     if let Some(project) = req.project_id {
@@ -697,6 +701,15 @@ async fn continue_after(state: &AppState, user: User, client: Client, chat_id: U
     let Some((_, m)) = continues(state, chat_id, answer).await? else { return Ok(()) };
     tokio::time::sleep(if m.status == "complete" { CONTINUE_AFTER_DONE } else { CONTINUE_AFTER_ERROR }).await;
     let Some((chat, _)) = continues(state, chat_id, answer).await? else { return Ok(()) };
+    send_unattended(state, user, client, &chat, Some(answer), CONTINUE_TEXT, "continue").await?;
+    Ok(())
+}
+
+/// Sends `text` as the person's message after `parent` (the chat's current end) and starts the
+/// answer, with the chat's settings, without a browser: for `/continue` and `/schedule`. `false`
+/// when the chat went on meanwhile (the person, or another replica).
+pub async fn send_unattended(state: &AppState, user: User, client: Client, chat: &ChatRow, parent: Option<Uuid>, text: &str, command: &str) -> ApiResult<bool> {
+    let chat_id = chat.id;
     let settings = crate::settings::load(state).await?;
     let model_id = chat.model_id.or(settings.default_model_id).ok_or_else(|| ApiError::bad("choose a model"))?;
     let model = crate::catalog::for_user(state, &user, model_id).await?;
@@ -707,8 +720,8 @@ async fn continue_after(state: &AppState, user: User, client: Client, chat_id: U
     sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, content) VALUES ($1, $2, $3, 'user', $4)")
         .bind(user_msg)
         .bind(chat_id)
-        .bind(answer)
-        .bind(CONTINUE_TEXT)
+        .bind(parent)
+        .bind(text)
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, model_id, model_name, status, created_at) VALUES ($1, $2, $3, 'assistant', $4, $5, 'streaming', now() + interval '1 millisecond')")
@@ -720,15 +733,15 @@ async fn continue_after(state: &AppState, user: User, client: Client, chat_id: U
         .execute(&mut *tx)
         .await?;
     // only if nobody went on meanwhile (the person, or another replica)
-    let claimed = sqlx::query("UPDATE chats SET leaf_id = $3, updated_at = now() WHERE id = $1 AND leaf_id = $2")
+    let claimed = sqlx::query("UPDATE chats SET leaf_id = $3, updated_at = now() WHERE id = $1 AND leaf_id IS NOT DISTINCT FROM $2")
         .bind(chat_id)
-        .bind(answer)
+        .bind(parent)
         .bind(assistant_msg)
         .execute(&mut *tx)
         .await?
         .rows_affected();
     if claimed != 1 {
-        return Ok(());
+        return Ok(false);
     }
     tx.commit().await?;
     audit::log(
@@ -737,16 +750,17 @@ async fn continue_after(state: &AppState, user: User, client: Client, chat_id: U
         Some(&client),
         "chat.prompt",
         Some(("chat", chat_id.to_string())),
-        json!({ "messageId": user_msg, "model": model.model, "modelId": model.id, "chars": CONTINUE_TEXT.len(),
-                "content": (settings.audit_content == "full").then_some(CONTINUE_TEXT), "command": "continue" }),
+        json!({ "messageId": user_msg, "model": model.model, "modelId": model.id, "chars": text.chars().count(),
+                "content": (settings.audit_content == "full").then_some(text), "command": command }),
     )
     .await;
     let s = &chat.settings;
     let flag = |k: &str| s[k].as_bool().unwrap_or(false);
     let (web, knowledge, mcp, cloud) = (flag("webSearch"), flag("knowledge"), flag("mcp"), flag("cloud"));
-    let job = answer_job(state, user, client, settings, &chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, None, false, None, None).await;
+    let title_after = parent.is_none() && chat.title == "New chat";
+    let job = answer_job(state, user, client, settings, chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, None, title_after, None, None).await;
     chat::start(job);
-    Ok(())
+    Ok(true)
 }
 
 /// After a restart: the chats with `/continue` on go on where they were left.

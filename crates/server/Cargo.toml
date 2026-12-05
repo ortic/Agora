@@ -14,6 +14,7 @@ axum = { version = "0.8.9", features = ["ws", "multipart", "macros"] }
 base64 = "0.23.1"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 dashmap = "6"
 futures = "0.3"

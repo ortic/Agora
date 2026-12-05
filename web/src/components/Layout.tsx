@@ -2,14 +2,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
+  CalendarClock, Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
   Shield, SlidersHorizontal, Trash2, X,
 } from 'lucide-react'
 import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api'
 import { Avatar } from '../ui'
 import { notify, notifying, onNotificationClick } from '../notify'
 
-type Filter = 'all' | 'active' | 'unread' | 'pinned' | 'noProject'
+type Filter = 'all' | 'active' | 'unread' | 'pinned' | 'scheduled' | 'noProject'
 type Grouping = 'day' | 'project' | 'none'
 interface ListPrefs {
   filter: Filter
@@ -23,6 +23,7 @@ const FILTERS: [Filter, string, string][] = [
   ['active', 'Active', 'answering or waiting for you'],
   ['unread', 'Unread', 'with an answer not opened yet'],
   ['pinned', 'Pinned', ''],
+  ['scheduled', 'Scheduled', 'sent on a schedule (/schedule)'],
   ['noProject', 'Without a project', ''],
 ]
 const GROUPINGS: [Grouping, string][] = [
@@ -58,6 +59,8 @@ function keep(c: ChatSummary, f: Filter, waiting: boolean): boolean {
       return c.unread
     case 'pinned':
       return c.pinned
+    case 'scheduled':
+      return !!c.schedule
     case 'noProject':
       return !c.projectId
     default:
@@ -442,6 +445,11 @@ function useWaitingNotifications(waiting: Set<string> | null, chats: ChatSummary
   }, [waiting, navigate])
 }
 
+function scheduleTitle(s: NonNullable<ChatSummary['schedule']>): string {
+  const next = new Date(s.next).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+  return `Scheduled ${s.label}, next ${next}${s.lastError ? `. Last time: ${s.lastError}` : ''}`
+}
+
 function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: boolean; showProject: boolean }) {
   const { id } = useParams()
   const active = location.pathname === `/c/${chat.id}` || id === chat.id
@@ -486,9 +494,9 @@ function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: 
   return (
     <Link
       to={`/c/${chat.id}`}
-      className={`chat-item${active ? ' active' : ''}${waiting ? ' waiting' : chat.answering ? ' answering' : chat.unread ? ' unread' : ' quiet'}`}
+      className={`chat-item${active ? ' active' : ''}${waiting ? ' waiting' : chat.answering ? ' answering' : chat.unread ? ' unread' : chat.schedule ? ' scheduled' : ' quiet'}`}
       aria-current={active ? 'page' : undefined}
-      title={waiting ? 'Waiting for you: the model wants to run something' : chat.answering ? 'Answering…' : chat.unread ? 'New answer' : undefined}
+      title={waiting ? 'Waiting for you: the model wants to run something' : chat.answering ? 'Answering…' : chat.unread ? 'New answer' : chat.schedule ? scheduleTitle(chat.schedule) : undefined}
     >
       {waiting ? (
         <span className="waiting-dot" aria-label="Waiting for you" />
@@ -496,6 +504,9 @@ function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: 
         <span className="spinner" aria-label="Answering" />
       ) : (
         chat.unread && !active && <span className="unread-dot" aria-label="New answer" />
+      )}
+      {chat.schedule && !waiting && !chat.answering && (
+        <CalendarClock size={13} className={`schedule-icon${chat.schedule.lastError ? ' failed' : ''}`} aria-label={scheduleTitle(chat.schedule)} />
       )}
       <span className="title">{chat.title}</span>
       {showProject && chat.project && <span className="project-tag" title={`In the project ${chat.project}`}>{chat.project}</span>}
@@ -511,7 +522,10 @@ function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: 
           title="Delete"
           aria-label="Delete"
           onClick={() => {
-            if (confirm(`Delete “${chat.title}”?`)) remove.mutate()
+            const ask = chat.schedule
+              ? `“${chat.title}” is a scheduled task (${chat.schedule.label}). Delete it? Its prompt will no longer be sent.`
+              : `Delete “${chat.title}”?`
+            if (confirm(ask)) remove.mutate()
           }}
         >
           <Trash2 size={14} />

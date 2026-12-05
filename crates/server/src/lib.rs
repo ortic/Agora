@@ -16,6 +16,7 @@ pub mod llm;
 pub mod maintenance;
 pub mod mcp;
 pub mod routes;
+pub mod schedule;
 pub mod settings;
 pub mod sso;
 pub mod usage;

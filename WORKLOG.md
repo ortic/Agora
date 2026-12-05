@@ -601,3 +601,26 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   click (~3.3 s each), new chat carried over, silent microphone ends it after ~60 s without uploads.
 - Not checked: real speech, the browser's own recognition (needs Google's service), phones/Safari,
   noisy rooms.
+
+## Chat: /schedule (repeating tasks), 2026-12-05
+
+- `/schedule <when> <prompt>`: `daily 08:00`, `weekdays 08:00`, `weekends 10:00`, `mon,thu 09:30`,
+  `weekly fri 16:00`, `every monday 9am`, `hourly`, `every 30m|2h|1d` (5 min to 30 days); `run`
+  (once now), `off`; without arguments it says what is set. On the start page it creates the chat
+  (titled after the prompt). Parsing, labels and next runs are on the server (`schedule.rs`,
+  chrono-tz, the browser's time zone; summer time handled, missed runs not made up for)
+- Stored as `settings.schedule` of the chat (no migration); set only through
+  `PUT/DELETE /api/chats/{id}/schedule` (PATCH ignores the key); audit `chat.schedule_set` /
+  `chat.schedule_removed`, runs are `chat.prompt` with `command: schedule`. At most 25 per person
+- Server loop every 20 s (`schedule::spawn`): a due run is claimed by replacing the schedule only
+  if unchanged (one replica wins), then sent like `/continue` (`chats::send_unattended`, shared
+  now). Skipped while an answer is being written; why a run failed is kept as `lastError`
+- Chat list: `schedule` per chat; calendar icon (red after a failed run), not dimmed, tooltip with
+  the next run, filter *Scheduled*; deleting one asks with a message naming the schedule. Chat page:
+  a line above the message box (next run, Run now, Remove, asks first); polls every 20 s for runs
+- Verified: unit tests (parsing, labels, next runs incl. time zones/summer time, intervals);
+  against a throwaway Postgres and a mock model: due runs started the chat (title written) and
+  followed the last answer, next run moved on; PATCH can't set it; Chromium: options, new chat via
+  the command, sidebar icon/tooltip, delete confirmation, `/schedule run`, Remove declined/accepted,
+  no console errors; fmt + clippy clean
+- Not covered: the desktop app (no command there); several replicas only reasoned about

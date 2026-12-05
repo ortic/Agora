@@ -5,6 +5,7 @@ import {
   ArrowUp,
   BookOpen,
   Bot,
+  CalendarClock,
   Brain,
   Paperclip,
   X,
@@ -33,7 +34,7 @@ import {
   Wrench,
   AudioLines,
 } from 'lucide-react'
-import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo } from '../api'
+import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo, type ScheduleInfo } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { CloudMenu } from '../components/CloudMenu'
 import { conversationTurn, dictationProblem, endConversation, getSpeechPrefs, holdConversation, inConversation, QUIET_MS, read, startConversation, stopReading, turn, useConversation, useDictation, useReading, type SpeechMode } from '../speech'
@@ -136,8 +137,8 @@ export interface Command {
   /** what may follow it, e.g. `<name>` */
   hint?: string
   description: string
-  /** values offered after the name */
-  options?: { value: string; label: string; sub?: string }[]
+  /** values offered after the name (`fill`: picking it puts it in the box to be completed) */
+  options?: { value: string; label: string; sub?: string; fill?: boolean }[]
   run: (arg: string) => CommandResult | Promise<CommandResult>
 }
 export type CommandResult = { ok?: string; error?: string } | void
@@ -198,6 +199,13 @@ function parseDuration(s: string): number | null {
   return ms > 0 && ms <= 48 * 3_600_000 ? ms : null
 }
 
+/** The person's time zone, for times of day in schedules. */
+const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+const clip = (s: string, n: number) => {
+  const one = s.replace(/\s+/g, ' ').trim()
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one
+}
+
 const clock = (iso: string) => {
   const d = new Date(iso)
   const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -245,6 +253,8 @@ export function ChatPage({ me }: { me: Me }) {
   const [held, setHeld] = useState(() => loadQueue(id).held)
   // `/continue`: until when "continue" follows every answer (the server sends it)
   const [continueFor, setContinueFor] = useState<{ chat: string; until: string } | null>(null)
+  // `/schedule`: the chat's prompt is sent on a schedule (by the server)
+  const [scheduleFor, setScheduleFor] = useState<{ chat: string; s: ScheduleInfo } | null>(null)
   const [now, setNow] = useState(() => Date.now())
   // between sending and the answer's start (no second message may go out meanwhile)
   const [starting, setStarting] = useState(false)
@@ -330,6 +340,7 @@ export function ChatPage({ me }: { me: Me }) {
     setSystemPrompt(c.systemPrompt ?? '')
     setChatProject(c.projectId)
     setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
+    setScheduleFor(c.settings.schedule ? { chat: c.id, s: c.settings.schedule } : null)
     for (const live of data.data.live) follow(live)
     markRead(c.id)
   }, [data.data]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -749,20 +760,39 @@ export function ChatPage({ me }: { me: Me }) {
     await api.patch(`/chats/${id}`, { settings: { continueUntil: until } })
     setContinueFor(until ? { chat: id, until } : null)
   }
+  const schedule = scheduleFor && scheduleFor.chat === id ? scheduleFor.s : null
+  async function setSchedule(text: string | null) {
+    if (!id) return
+    if (text === null) {
+      await api.del(`/chats/${id}/schedule`)
+      setScheduleFor(null)
+    } else {
+      const s = await api.put<ScheduleInfo>(`/chats/${id}/schedule`, { text, tz: timeZone() })
+      setScheduleFor({ chat: id, s })
+    }
+    qc.invalidateQueries({ queryKey: ['chats'] })
+  }
+  const removeSchedule = async () => {
+    if (!schedule || !confirm(`Stop sending “${clip(schedule.prompt, 80)}” ${schedule.label}? The chat stays.`)) return false
+    await setSchedule(null)
+    return true
+  }
   useEffect(() => {
     if (!continueUntil) return
     const t = setInterval(() => setNow(Date.now()), 15_000)
     return () => clearInterval(t)
   }, [continueUntil])
-  // with /continue on, the server sends "continue" when an answer ends: follow what it starts
+  // with /continue on, the server sends "continue" when an answer ends, and with a schedule its
+  // prompt: follow what it starts (a schedule's runs are rarer: checked less often)
   useEffect(() => {
-    if (!continueActive || busy || !id) return
+    if ((!continueActive && !schedule) || busy || !id) return
     const t = setInterval(async () => {
       try {
         const d = await api.get<ChatData>(`/chats/${id}`)
         if (shownId.current !== id) return
         const c = d.chat
         setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
+        setScheduleFor(c.settings.schedule ? { chat: c.id, s: c.settings.schedule } : null)
         if (!d.live.length) return
         setMessages(Object.fromEntries(d.messages.map((m) => [m.id, m])))
         setLeafId(c.leafId)
@@ -771,9 +801,9 @@ export function ChatPage({ me }: { me: Me }) {
       } catch {
         // tried again on the next tick
       }
-    }, 4000)
+    }, continueActive ? 4000 : 20_000)
     return () => clearInterval(t)
-  }, [continueActive, busy, id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [continueActive, !!schedule, busy, id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the queue stays with its chat
   useEffect(() => saveQueue(id, { queued, held }), [id, queued, held])
@@ -956,6 +986,57 @@ export function ChatPage({ me }: { me: Me }) {
           },
         ]
       : []),
+    {
+      name: 'schedule',
+      hint: '<when> <prompt>',
+      description: schedule ? `Sends “${clip(schedule.prompt, 40)}” ${schedule.label}` : 'Sends a prompt in this chat again and again, e.g. daily 08:00 …',
+      options: [
+        { value: 'daily 08:00', label: 'daily 08:00', sub: 'every day at a time (yours: ' + timeZone() + ')', fill: true },
+        { value: 'weekdays 08:00', label: 'weekdays 08:00', sub: 'Monday to Friday', fill: true },
+        { value: 'mon,thu 09:30', label: 'mon,thu 09:30', sub: 'on some days of the week', fill: true },
+        { value: 'every 1h', label: 'every 1h', sub: 'or every 30m, every 2d', fill: true },
+        ...(schedule
+          ? [
+              { value: 'run', label: 'run', sub: 'send its prompt now, once' },
+              { value: 'off', label: 'off', sub: `stop ${schedule.label}` },
+            ]
+          : []),
+      ],
+      run: async (arg: string) => {
+        const a = arg.trim()
+        const word = a.toLowerCase()
+        if (!a) return schedule ? { ok: `${schedule.label}, next ${clock(schedule.next)}: “${clip(schedule.prompt, 60)}”` } : { error: 'Say when and what, e.g. /schedule daily 08:00 Summarize the news' }
+        if (['off', 'stop', 'remove', 'delete', 'no'].includes(word)) {
+          if (!schedule) return { error: 'This chat has no schedule' }
+          return (await removeSchedule()) ? { ok: 'The schedule is removed' } : undefined
+        }
+        if (word === 'run' || word === 'now') {
+          if (!schedule) return { error: 'This chat has no schedule' }
+          if (busy) return { error: 'Wait for the answer, or stop it first' }
+          stick.current = true
+          send(schedule.prompt, lastId)
+          return
+        }
+        if (!id) {
+          // a new chat: made now, with what was chosen for it, and named after its task
+          if (!model) return { error: 'No model is available to you yet' }
+          const chat = await api.post<Chat>('/chats', { modelId: model.id, systemPrompt: systemPrompt || null, projectId, settings: { webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort, ...(cloudEnv ? { cloudEnv } : {}) } })
+          try {
+            const s = await api.put<ScheduleInfo>(`/chats/${chat.id}/schedule`, { text: a, tz: timeZone() })
+            await api.patch(`/chats/${chat.id}`, { title: clip(s.prompt, 60) })
+            qc.invalidateQueries({ queryKey: ['chats'] })
+            navigate(`/c/${chat.id}`)
+            return { ok: `Scheduled ${s.label}; next ${clock(s.next)}` }
+          } catch (e) {
+            await api.del(`/chats/${chat.id}`).catch(() => {})
+            throw e
+          }
+        }
+        if (schedule && !confirm(`Replace the schedule ${schedule.label} (“${clip(schedule.prompt, 60)}”)?`)) return
+        await setSchedule(a)
+        return { ok: 'Scheduled; the next run is shown above the message box' }
+      },
+    },
     { name: 'stop', description: 'Stop the answer being written', run: () => (busy ? stop() : { error: 'Nothing is being written' }) },
     ...(me.allowUserSystemPrompt ? [{ name: 'instructions', description: "The chat's own instructions", run: () => setShowSettings(true) }] : []),
   ]
@@ -1068,6 +1149,19 @@ export function ChatPage({ me }: { me: Me }) {
             </div>
           </div>
           <div className="composer-wrap">
+            {schedule && (
+              <div className="queued" aria-label="/schedule">
+                <div className="row" style={{ gap: 8, fontSize: 12.5 }}>
+                  <CalendarClock size={13} style={{ color: 'var(--accent-text)', flex: 'none' }} />
+                  <span className="faint grow" title={`${schedule.prompt}\n\nTimes in ${schedule.tz}`}>
+                    Sends “{clip(schedule.prompt, 80)}” {schedule.label}; next {clock(schedule.next)}.
+                    {schedule.lastError && <span style={{ color: 'var(--danger)' }}> Last time: {schedule.lastError}</span>}
+                  </span>
+                  <button className="btn small" disabled={busy} onClick={() => { stick.current = true; send(schedule.prompt, lastId) }}>Run now</button>
+                  <button className="btn small" onClick={() => removeSchedule().catch((e) => setError(e instanceof Error ? e.message : String(e)))}>Remove</button>
+                </div>
+              </div>
+            )}
             {continueActive && (
               <div className="queued" aria-label="/continue">
                 <div className="row" style={{ gap: 8, fontSize: 12.5 }}>
@@ -1253,7 +1347,7 @@ function Composer(props: {
           }))
       : (exact?.options ?? [])
           .filter((o) => o.label.toLowerCase().includes(typed[2]!.trim().toLowerCase()))
-          .map((o) => ({ key: o.value, label: o.label, sub: o.sub, complete: `/${exact!.name} ${o.value}`, run: () => runCommand(exact!, o.value) }))
+          .map((o) => ({ key: o.value, label: o.label, sub: o.sub, complete: `/${exact!.name} ${o.value}${o.fill ? ' ' : ''}`, run: o.fill ? undefined : () => runCommand(exact!, o.value) }))
   const pick = Math.min(sel, Math.max(0, suggestions.length - 1))
   function runCommand(c: Command, arg: string) {
     props.onCommand(c, arg)
