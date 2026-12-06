@@ -86,6 +86,10 @@ pub fn api() -> Router<AppState> {
         .route("/admin/connectors/{id}", patch(connectors::admin_update).delete(connectors::admin_delete))
         // MCP servers of the organization: tools for models, calls people confirm
         .route("/mcp-servers", get(mcp::mine))
+        .route("/mcp-servers/{id}/token", axum::routing::put(mcp::connect_token))
+        .route("/mcp-servers/{id}/connection", delete(mcp::disconnect))
+        .route("/mcp-servers/{id}/oauth", post(mcp::oauth_start))
+        .route("/mcp/oauth/callback", get(mcp::oauth_callback))
         .route("/tool-calls/{id}/decision", post(mcp::decide))
         .route("/admin/mcp-servers", get(mcp::admin_list).post(mcp::admin_create))
         .route("/admin/mcp-servers/check", post(mcp::admin_check))

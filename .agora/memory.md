@@ -52,3 +52,8 @@
 - Schedule check: /tmp/pw/schedule.mjs + schedule2.mjs (server 8795, throwaway pg `agora-sched-pg` on 55444, mock
   /tmp/mock/llm.py 18810). To make a schedule due, set `settings.schedule.next` in RFC 3339 (`to_char(... 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`):
   Postgres' own timestamp text doesn't parse and the server removes the schedule as unreadable.
+- Chat list filter check: /tmp/pw/filter.mjs <base> (fakes /api/chats + /waiting; server 8796, throwaway pg on 55444).
+- MCP per-person sign-in check: /tmp/mcpauth/mock.py <port> (MCP + its own OAuth server; /mcp needs
+  Bearer at-N, /tok/mcp X-Api-Key pat-good), flow.sh then chat.sh (mock tool-calling model llm.py);
+  server on 8797, throwaway pg `agora-mcpauth-pg` on 55445. /tmp/mcpauth/models.sh checks MCP servers
+  limited to models (server 8798, pg on 55446; the mock model's `[]` tool lists are title requests). The MCP catalogue is web/src/pages/admin/mcpCatalogue.ts.

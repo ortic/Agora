@@ -229,7 +229,8 @@ export function ChatPage({ me }: { me: Me }) {
   const sources = (connectors.data ?? []).filter((c) => c.connected)
   const [knowledge, setKnowledge] = useState<boolean | null>(null)
   const mcpServers = useQuery({ queryKey: ['mcp-servers'], queryFn: () => api.get<McpServerInfo[]>('/mcp-servers'), staleTime: 60_000 })
-  const servers = mcpServers.data ?? []
+  // servers people sign in to themselves count once they have (Settings → Tools of your services)
+  const connectedServers = (mcpServers.data ?? []).filter((s) => s.connected)
   const [mcpOn, setMcpOn] = useState<boolean | null>(null)
   const cloudInfo = useQuery({ queryKey: ['cloud'], queryFn: () => api.get<CloudInfo>('/cloud'), staleTime: 60_000 })
   const [cloudOn, setCloudOn] = useState(false)
@@ -360,6 +361,8 @@ export function ChatPage({ me }: { me: Me }) {
 
   const modelList = models.data ?? []
   const model = modelList.find((m) => m.id === modelId) ?? modelList.find((m) => m.id === me.defaultModelId) ?? modelList[0]
+  // servers an administrator limited to other models aren't offered to this one
+  const servers = connectedServers.filter((s) => !s.modelIds?.length || (!!model && s.modelIds.includes(model.id)))
   const effortShown = model?.kind === 'anthropic' && model.reasoning
   // on by default once something is connected
   const useKnowledge = sources.length > 0 && !!model?.tools && (knowledge ?? true)

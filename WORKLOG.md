@@ -624,3 +624,58 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   the command, sidebar icon/tooltip, delete confirmation, `/schedule run`, Remove declined/accepted,
   no console errors; fmt + clippy clean
 - Not covered: the desktop app (no command there); several replicas only reasoned about
+
+## 2026-12-05: chat list shows unread & active chats by default
+
+- New filter *Unread & active* (unread, answering or waiting for you), the default; two tabs
+  *Unread & active* (with a count) / *All* above the list in place of the "Chats" label. The other
+  filters stay in the sliders menu (chip as before). The open chat always stays in the list (it is
+  read once open); a search looks through all chats under this filter; empty: "Nothing unread or
+  active. Show all chats"
+- Stored list prefs get `v: 2`; older ones lose their `filter` (their `all` was the old default),
+  so everyone starts on the new default once
+- Verified: `npm run build`; Chromium against a real server with `/api/chats` faked
+  (/tmp/pw/filter.mjs): default shows the 3 of 5, All shows 5 and is kept over a reload, an old
+  stored `all` is reset, open quiet chat stays, empty state + its button; help and README updated
+- Not covered: the mobile layout (only the desktop sidebar was looked at)
+
+## 2026-12-05: MCP servers: people's own sign-in (token or OAuth), and a catalogue
+
+- `mcp_servers.auth`: `server` (the organization's credentials, as before), `token` (each person
+  pastes one; header and prefix configurable, default `Authorization: Bearer`) or `oauth` (MCP
+  authorization spec: 401 `resource_metadata` / well-known protected-resource metadata → the
+  authorization server's metadata (RFC 8414, OIDC, or the 2025-03-26 defaults) → dynamic client
+  registration unless the admin gives a client ID/secret → code flow with PKCE and `resource` →
+  refresh when a token runs out or the server answers 401). Only for servers at a URL
+- `mcp_auth.rs`; tables `mcp_user_auth` (encrypted per person), `mcp_oauth_pending` (15 min);
+  the registered client is kept encrypted in `mcp_servers.oauth_client_enc` (cleared when the
+  address, scope or client change; changing address or sign-in removes people's sign-ins)
+- Pool keyed by (server, person) for personal servers; a person's tools only once they connected;
+  `GET /api/mcp-servers` says `auth`/`connected`; `PUT …/{id}/token`, `DELETE …/{id}/connection`,
+  `POST …/{id}/oauth`, `GET /api/mcp/oauth/callback` (→ `/settings?mcpConnected|mcpError#tools`);
+  audit `mcp.connected`/`mcp.disconnected`. Admin *Check the connection* uses the admin's own sign-in
+- Web: Settings → *Tools of your services* (Connect token / Sign in / Disconnect); admin dialog
+  *Sign-in* section; *Add a server* opens a catalogue (`web/src/pages/admin/mcpCatalogue.ts`: GitHub,
+  GitLab, Atlassian, Notion, Linear, Sentry, Stripe, Hugging Face, Context7, Microsoft Learn,
+  Grafana, Playwright); chat toggle counts only connected servers
+- Verified: against a mock MCP server with its own authorization server (/tmp/mcpauth/mock.py,
+  flow.sh, chat.sh; throwaway pg on 55445): stdio+personal refused, wrong/right token, discovery +
+  registration + PKCE + callback, replayed callback refused, a token running out refreshed, a chat
+  with a mock model called both tools with the person's own credentials, after disconnecting only
+  the other was offered; Chromium screens (/tmp/pw/mcpauth.mjs), no console errors; unit tests,
+  fmt, clippy
+- Not covered: the catalogue's real services (addresses from the vendors' docs, not connected
+  here); Claude Code as the model (same `tools_for`, so it should just work); several replicas
+  (pending sign-ins are in the DB, connections per replica as before)
+
+## 2026-12-06: MCP servers limited to certain models
+
+- What: an MCP server can be offered to chosen models only (Admin → MCP servers → "With which models";
+  empty = every model). Migration 0018 adds `mcp_servers.models uuid[]`; `mcp::tools_for` takes the
+  chat's model and skips servers not meant for it (normal and Claude Code chats); `/api/mcp-servers`
+  returns `modelIds` so the chat's Tools switch only lists servers for the chosen model. Unknown model
+  ids are dropped on save (all unknown: 400). Help → Admin documents it.
+- Verified: /tmp/mcpauth/models.sh (server 8798, throwaway pg on 55446, mock MCP + mock model): with the
+  server limited to model A, A's request offered `tokenmock__whoami` and B's offered no tools; after
+  resetting to every model, B got it too. fmt, clippy -D warnings, tests and the web build pass.
+- Not done: limiting single tools of a server per model; the admin dialog wasn't checked in a browser.

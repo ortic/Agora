@@ -6,7 +6,7 @@ import { type Device } from '../api'
 import { ago, api, num, usd, type Budget, type CloudInfo, type Me } from '../api'
 import { gib, StatusBadge } from './Cloud'
 import { applyTheme, Bars, CopyButton, Dialog, ErrorText, getTheme, Meter, type Theme } from '../ui'
-import { Connections } from '../components/Connections'
+import { Connections, McpConnections } from '../components/Connections'
 import { disableNotifications, enableNotifications, notifying, notifyProblem, useNotifyPrefs } from '../notify'
 import { LANGUAGES, getSpeechPrefs, localVoices, read, setSpeechPrefs, stopReading, useReading } from '../speech'
 
@@ -92,6 +92,8 @@ export function SettingsPage({ me }: { me: Me }) {
         <CloudSummary />
 
         <Connections />
+
+        <McpConnections />
 
         <Devices show={me.desktop} />
 

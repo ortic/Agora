@@ -9,7 +9,7 @@ import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api
 import { Avatar } from '../ui'
 import { notify, notifying, onNotificationClick } from '../notify'
 
-type Filter = 'all' | 'active' | 'unread' | 'pinned' | 'scheduled' | 'noProject'
+type Filter = 'new' | 'all' | 'active' | 'unread' | 'pinned' | 'scheduled' | 'noProject'
 type Grouping = 'day' | 'project' | 'none'
 interface ListPrefs {
   filter: Filter
@@ -19,6 +19,7 @@ interface ListPrefs {
 }
 
 const FILTERS: [Filter, string, string][] = [
+  ['new', 'Unread & active', 'not read yet, answering or waiting for you'],
   ['all', 'All chats', ''],
   ['active', 'Active', 'answering or waiting for you'],
   ['unread', 'Unread', 'with an answer not opened yet'],
@@ -35,9 +36,12 @@ const GROUPINGS: [Grouping, string][] = [
 /** How the person likes the chat list (kept in the browser). */
 function useListPrefs(): [ListPrefs, (p: ListPrefs) => void] {
   const [prefs, set] = useState<ListPrefs>(() => {
-    const d: ListPrefs = { filter: 'all', group: 'day', collapsed: [] }
+    const d: ListPrefs = { filter: 'new', group: 'day', collapsed: [] }
     try {
-      return { ...d, ...JSON.parse(localStorage.getItem('agora-chat-list') ?? '{}') }
+      const stored = JSON.parse(localStorage.getItem('agora-chat-list') ?? '{}')
+      // kept before 'new' became the default: its 'all' was the old default, not a choice
+      if (stored.v !== 2) delete stored.filter
+      return { ...d, ...stored }
     } catch {
       return d
     }
@@ -45,7 +49,7 @@ function useListPrefs(): [ListPrefs, (p: ListPrefs) => void] {
   return [
     prefs,
     (p) => {
-      localStorage.setItem('agora-chat-list', JSON.stringify(p))
+      localStorage.setItem('agora-chat-list', JSON.stringify({ ...p, v: 2 }))
       set(p)
     },
   ]
@@ -53,6 +57,8 @@ function useListPrefs(): [ListPrefs, (p: ListPrefs) => void] {
 
 function keep(c: ChatSummary, f: Filter, waiting: boolean): boolean {
   switch (f) {
+    case 'new':
+      return c.unread || c.answering || waiting
     case 'active':
       return c.answering || waiting
     case 'unread':
@@ -142,7 +148,7 @@ function ChatListMenu({
       window.removeEventListener('keydown', esc)
     }
   }, [open])
-  const changed = prefs.filter !== 'all' || prefs.group !== 'day'
+  const changed = prefs.filter !== 'new' || prefs.group !== 'day'
   const pick = (p: ListPrefs) => {
     setPrefs(p)
     setOpen(false)
@@ -249,7 +255,14 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
     refetchIntervalInBackground: true,
   })
   const waiting = useMemo(() => new Set(waitingQuery.data?.chats ?? []), [waitingQuery.data])
-  const shown = useMemo(() => (chats.data ?? []).filter((c) => keep(c, prefs.filter, waiting.has(c.id))), [chats.data, prefs.filter, waiting])
+  // the open chat stays in the list (it is read as soon as it's open); a search looks through all chats
+  const openId = location.pathname.match(/^\/c\/([^/]+)/)?.[1]
+  const filter = q && prefs.filter === 'new' ? 'all' : prefs.filter
+  const shown = useMemo(
+    () => (chats.data ?? []).filter((c) => c.id === openId || keep(c, filter, waiting.has(c.id))),
+    [chats.data, filter, waiting, openId],
+  )
+  const newCount = chats.data?.filter((c) => keep(c, 'new', waiting.has(c.id))).length ?? 0
   const groups = useMemo(() => groupChats(shown, prefs.group), [shown, prefs.group])
   const unreadCount = chats.data?.filter((c) => c.unread).length ?? 0
   useEffect(() => {
@@ -277,7 +290,21 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
           )}
         </div>
         <div className="chat-head">
-          <span className="grow">Chats</span>
+          <div className="chat-tabs grow" role="tablist" aria-label="Which chats">
+            {(['new', 'all'] as const).map((f) => (
+              <button
+                key={f}
+                role="tab"
+                aria-selected={prefs.filter === f}
+                className={prefs.filter === f ? 'on' : ''}
+                title={f === 'new' ? 'Chats not read yet, answering or waiting for you' : 'All chats'}
+                onClick={() => setPrefs({ ...prefs, filter: f })}
+              >
+                {f === 'new' ? 'Unread & active' : 'All'}
+                {f === 'new' && newCount > 0 && <span className="count">{newCount}</span>}
+              </button>
+            ))}
+          </div>
           <ChatListMenu
             prefs={prefs}
             setPrefs={setPrefs}
@@ -316,7 +343,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
             </button>
           </div>
         )}
-        {prefs.filter !== 'all' && (
+        {prefs.filter !== 'all' && prefs.filter !== 'new' && (
           <div className="chat-filter-chip">
             <span className="grow">Showing: {FILTERS.find((f) => f[0] === prefs.filter)?.[1]}</span>
             <button className="icon-btn" title="Show all chats" aria-label="Show all chats" onClick={() => setPrefs({ ...prefs, filter: 'all' })}>
@@ -361,7 +388,20 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
           })}
           {chats.data && shown.length === 0 && (
             <div className="faint" style={{ padding: '16px 8px', fontSize: 13 }}>
-              {q ? 'No chats found.' : prefs.filter !== 'all' ? 'No chats match the filter.' : 'Your chats show up here.'}
+              {q ? (
+                'No chats found.'
+              ) : filter === 'new' && chats.data.length > 0 ? (
+                <>
+                  Nothing unread or active.{' '}
+                  <button className="link-btn" onClick={() => setPrefs({ ...prefs, filter: 'all' })}>
+                    Show all chats
+                  </button>
+                </>
+              ) : filter !== 'all' && chats.data.length > 0 ? (
+                'No chats match the filter.'
+              ) : (
+                'Your chats show up here.'
+              )}
             </div>
           )}
         </nav>

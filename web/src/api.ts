@@ -456,6 +456,17 @@ export interface McpServerInfo {
   description: string | null
   /** ask: people may choose per project not to be asked; always: they can't */
   approval: 'ask' | 'auto' | 'always'
+  /** server: the organization's credentials; token / oauth: each person connects their own */
+  auth: 'server' | 'token' | 'oauth'
+  /** true for server-wide credentials; for the others, whether this person has connected */
+  connected: boolean
+  hint: string | null
+  connectedAt: string | null
+  /** where people create a token (token servers) */
+  tokenHelp: string | null
+  url: string | null
+  /** the models its tools are offered to (empty: all) */
+  modelIds: string[]
 }
 
 export interface ConnectorInfo {

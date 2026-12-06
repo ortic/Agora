@@ -50,11 +50,14 @@ const PASSED_ENV: &[&str] = &["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", 
 pub struct Secrets {
     pub env: HashMap<String, String>,
     pub headers: HashMap<String, String>,
+    /// the OAuth client secret the admin gave (with a client ID in the config)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
 }
 
 impl Secrets {
     pub fn seal(&self, state: &AppState) -> anyhow::Result<Option<Vec<u8>>> {
-        if self.env.is_empty() && self.headers.is_empty() {
+        if self.env.is_empty() && self.headers.is_empty() && self.client_secret.is_none() {
             return Ok(None);
         }
         Ok(Some(state.secrets.encrypt(&serde_json::to_string(self)?)?))
@@ -78,15 +81,31 @@ pub struct Def {
     pub tools: Vec<String>,
     /// ask (people may choose per project not to be asked) | auto | always (asks, whatever they chose)
     pub approval: String,
+    /// server (the organization's credentials) | token | oauth (each person's own)
+    pub auth: String,
+    /// the models its tools are offered to (empty: all)
+    pub models: Vec<Uuid>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-type DefRow = (Uuid, String, String, Option<String>, Value, Option<Vec<u8>>, Vec<String>, String, chrono::DateTime<chrono::Utc>);
+impl Def {
+    /// Each person signs in with an account of their own.
+    pub fn personal(&self) -> bool {
+        self.auth != "server"
+    }
+
+    /// Whether its tools are offered to `model`.
+    pub fn for_model(&self, model: Uuid) -> bool {
+        self.models.is_empty() || self.models.contains(&model)
+    }
+}
+
+type DefRow = (Uuid, String, String, Option<String>, Value, Option<Vec<u8>>, Vec<String>, String, String, Vec<Uuid>, chrono::DateTime<chrono::Utc>);
 
 /// The enabled servers `user` may use.
 pub async fn granted(state: &AppState, user: Uuid) -> anyhow::Result<Vec<Def>> {
     let rows: Vec<DefRow> = sqlx::query_as(
-        "SELECT s.id, s.name, s.kind, s.description, s.config, s.secrets_enc, s.tools, s.approval, s.updated_at FROM mcp_servers s
+        "SELECT s.id, s.name, s.kind, s.description, s.config, s.secrets_enc, s.tools, s.approval, s.auth, s.models, s.updated_at FROM mcp_servers s
           WHERE s.enabled AND (s.access = 'all' OR EXISTS (
                 SELECT 1 FROM mcp_server_groups sg JOIN group_members gm ON gm.group_id = sg.group_id WHERE sg.server_id = s.id AND gm.user_id = $1))
           ORDER BY s.name",
@@ -96,7 +115,7 @@ pub async fn granted(state: &AppState, user: Uuid) -> anyhow::Result<Vec<Def>> {
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, kind, description, config, sealed, tools, approval, updated_at)| Def {
+        .map(|(id, name, kind, description, config, sealed, tools, approval, auth, models, updated_at)| Def {
             id,
             name,
             kind,
@@ -105,6 +124,8 @@ pub async fn granted(state: &AppState, user: Uuid) -> anyhow::Result<Vec<Def>> {
             secrets: Secrets::open(state, sealed.as_deref()),
             tools,
             approval,
+            auth,
+            models,
             updated_at,
         })
         .collect())
@@ -152,6 +173,10 @@ pub struct Conn {
     pub tools: Vec<RemoteTool>,
     /// the settings it was started with
     version: chrono::DateTime<chrono::Utc>,
+    /// the person's credentials it was started with (servers people sign in to themselves)
+    cred: Option<chrono::DateTime<chrono::Utc>>,
+    /// the server refused the credentials (HTTP 401)
+    unauthorized: AtomicBool,
 }
 
 /// What a call returned.
@@ -162,8 +187,15 @@ pub struct Output {
 }
 
 impl Conn {
-    /// Starts the server (or reaches it) and asks for its tools. `dir`: where programs run.
-    pub async fn start(def: &Def, dir: &std::path::Path, stdio_allowed: bool) -> Result<Conn, String> {
+    /// Starts the server (or reaches it) and asks for its tools. `dir`: where programs run;
+    /// `personal`: the person's own credential header (and when it was stored), for servers
+    /// people sign in to themselves.
+    pub async fn start(
+        def: &Def,
+        dir: &std::path::Path,
+        stdio_allowed: bool,
+        personal: Option<((String, String), chrono::DateTime<chrono::Utc>)>,
+    ) -> Result<Conn, String> {
         let alive = Arc::new(AtomicBool::new(true));
         let transport = match def.kind.as_str() {
             "mcp_stdio" if !stdio_allowed => return Err("starting programs is turned off on this server (AGORA_MCP_STDIO)".into()),
@@ -178,11 +210,25 @@ impl Conn {
                     .timeout(CALL_TIMEOUT + Duration::from_secs(30))
                     .build()
                     .map_err(|e| e.to_string())?;
-                Transport::Http { url, headers: def.secrets.headers.clone().into_iter().collect(), session: Mutex::new(None), http }
+                let mut headers: Vec<(String, String)> = def.secrets.headers.clone().into_iter().collect();
+                if let Some((h, _)) = &personal {
+                    headers.retain(|(k, _)| !k.eq_ignore_ascii_case(&h.0));
+                    headers.push(h.clone());
+                }
+                Transport::Http { url, headers, session: Mutex::new(None), http }
             }
             other => return Err(format!("unknown kind {other}")),
         };
-        let mut conn = Conn { name: def.name.clone(), transport, next_id: AtomicU64::new(1), alive, tools: vec![], version: def.updated_at };
+        let mut conn = Conn {
+            name: def.name.clone(),
+            transport,
+            next_id: AtomicU64::new(1),
+            alive,
+            tools: vec![],
+            version: def.updated_at,
+            cred: personal.map(|(_, at)| at),
+            unauthorized: AtomicBool::new(false),
+        };
         let none = CancellationToken::new();
         let init = conn
             .request(
@@ -302,6 +348,12 @@ impl Conn {
             // the server forgot the session: the next use starts a new one
             self.alive.store(false, Ordering::SeqCst);
             return Err(format!("{} ended the session; try again", self.name));
+        }
+        if status == 401 {
+            // signed out, or the token ran out: the next use signs in anew (or asks the person to)
+            self.unauthorized.store(true, Ordering::SeqCst);
+            self.alive.store(false, Ordering::SeqCst);
+            return Err(format!("{} refused the sign-in (HTTP 401)", self.name));
         }
         if status >= 400 {
             let body: String = res.text().await.unwrap_or_default().chars().take(300).collect();
@@ -461,33 +513,51 @@ async fn write_line(stdin: &tokio::sync::Mutex<tokio::process::ChildStdin>, msg:
 
 // ---- the running servers --------------------------------------------------------------------
 
-/// Servers started on this replica, by id.
+/// A running server: the server, and the person for servers people sign in to themselves.
+type Key = (Uuid, Option<Uuid>);
+
+/// Servers started on this replica.
 #[derive(Default)]
 pub struct Pool {
-    conns: DashMap<Uuid, Arc<Conn>>,
-    starting: DashMap<Uuid, Arc<tokio::sync::Mutex<()>>>,
+    conns: DashMap<Key, Arc<Conn>>,
+    starting: DashMap<Key, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl Pool {
-    /// The running server of `def`, started when needed (or when its settings changed).
-    pub async fn get(&self, state: &AppState, def: &Def) -> Result<Arc<Conn>, String> {
-        let fresh = |c: &Arc<Conn>| c.alive() && c.version == def.updated_at;
-        if let Some(c) = self.conns.get(&def.id).map(|c| c.clone()).filter(fresh) {
+    /// The running server of `def` for `user`, started when needed (or when its settings, or
+    /// the person's credentials, changed). For a server people sign in to themselves, the
+    /// connection is the person's own; `Err(mcp_auth::NOT_CONNECTED)` when they haven't.
+    pub async fn get(&self, state: &AppState, def: &Def, user: Uuid) -> Result<Arc<Conn>, String> {
+        let key: Key = (def.id, def.personal().then_some(user));
+        let refused = self.conns.get(&key).is_some_and(|c| c.unauthorized.load(Ordering::SeqCst));
+        let cred = match def.personal() {
+            true => Some(crate::mcp_auth::credential(state, def, user, refused).await?),
+            false => None,
+        };
+        let at = cred.as_ref().map(|(_, at)| *at);
+        let fresh = |c: &Arc<Conn>| c.alive() && c.version == def.updated_at && c.cred == at;
+        if let Some(c) = self.conns.get(&key).map(|c| c.clone()).filter(fresh) {
             return Ok(c);
         }
-        let lock = self.starting.entry(def.id).or_default().clone();
+        let lock = self.starting.entry(key).or_default().clone();
         let _held = lock.lock().await;
-        if let Some(c) = self.conns.get(&def.id).map(|c| c.clone()).filter(fresh) {
+        if let Some(c) = self.conns.get(&key).map(|c| c.clone()).filter(fresh) {
             return Ok(c);
         }
-        let conn = Arc::new(Conn::start(def, &state.config.mcp_dir.join(def.id.to_string()), state.config.mcp_stdio).await?);
-        self.conns.insert(def.id, conn.clone());
+        let personal = cred.map(|(token, at)| (crate::mcp_auth::header(def, &token), at));
+        let conn = Arc::new(Conn::start(def, &state.config.mcp_dir.join(def.id.to_string()), state.config.mcp_stdio, personal).await?);
+        self.conns.insert(key, conn.clone());
         Ok(conn)
     }
 
-    /// Ends a server (removed or changed by an administrator).
+    /// Ends a server (removed or changed by an administrator), for everyone.
     pub fn drop_server(&self, id: Uuid) {
-        self.conns.remove(&id);
+        self.conns.retain(|k, _| k.0 != id);
+    }
+
+    /// Ends a person's own connection to a server (they disconnected or signed in anew).
+    pub fn drop_personal(&self, id: Uuid, user: Uuid) {
+        self.conns.remove(&(id, Some(user)));
     }
 }
 
@@ -523,22 +593,24 @@ pub struct McpTool {
     pub read_only: bool,
 }
 
-/// The tools of the servers `user` may use, starting them when needed. A server that can't be
-/// started is left out (and logged). `choices`: what they let run without asking in the chat's
-/// project.
-pub async fn tools_for(state: &AppState, user: Uuid, choices: &Choices) -> Vec<McpTool> {
+/// The tools of the servers `user` may use with `model`, starting them when needed. A server
+/// that can't be started is left out (and logged). `choices`: what they let run without asking
+/// in the chat's project.
+pub async fn tools_for(state: &AppState, user: Uuid, model: Uuid, choices: &Choices) -> Vec<McpTool> {
     let defs = match granted(state, user).await {
-        Ok(d) => d,
+        Ok(d) => d.into_iter().filter(|d| d.for_model(model)).collect::<Vec<_>>(),
         Err(e) => {
             tracing::warn!("loading MCP servers failed: {e}");
             return vec![];
         }
     };
-    let conns = futures::future::join_all(defs.iter().map(|d| state.mcp.get(state, d))).await;
+    let conns = futures::future::join_all(defs.iter().map(|d| state.mcp.get(state, d, user))).await;
     let mut out: Vec<McpTool> = Vec::new();
     for (d, conn) in defs.iter().zip(conns) {
         let conn = match conn {
             Ok(c) => c,
+            // a server the person hasn't signed in to: nothing to offer
+            Err(e) if e == crate::mcp_auth::NOT_CONNECTED => continue,
             Err(e) => {
                 tracing::warn!(server = %d.name, "MCP server unavailable: {e}");
                 continue;
@@ -578,8 +650,11 @@ pub async fn call(state: &AppState, user: Uuid, tool: &McpTool, input: &Value, c
     let Some(def) = def else {
         return failed("blocked", "Not allowed: the organization doesn't grant this tool to the user (any more).");
     };
-    let conn = match state.mcp.get(state, &def).await {
+    let conn = match state.mcp.get(state, &def, user).await {
         Ok(c) => c,
+        Err(e) if e == crate::mcp_auth::NOT_CONNECTED => {
+            return failed("error", &format!("{} needs the user's own sign-in: they connect it under Settings → Tools of your services.", def.name));
+        }
         Err(e) => return failed("error", &format!("{} is unavailable: {e}", def.name)),
     };
     let out = conn.call(&tool.remote_name, input, cancel).await;
@@ -634,7 +709,22 @@ pub fn clean_config(kind: &str, c: &Value) -> Result<Value, String> {
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err("the URL starts with http:// or https://".into());
             }
-            Ok(json!({ "url": u }))
+            let mut out = json!({ "url": u });
+            // how people sign in to it themselves (see mcp_auth)
+            for k in ["tokenHeader", "tokenPrefix", "tokenHelp", "scope", "clientId"] {
+                if let Some(v) = c[k].as_str().filter(|v| !v.trim().is_empty()) {
+                    // a prefix keeps its trailing space ("Bearer ")
+                    let v = if k == "tokenPrefix" { v.trim_start() } else { v.trim() };
+                    if k == "tokenHeader" && !v.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+                        return Err("the token's header is a name like Authorization or X-Api-Key".into());
+                    }
+                    if k == "tokenHelp" && !(v.starts_with("https://") || v.starts_with("http://")) {
+                        return Err("the address where people create a token starts with https://".into());
+                    }
+                    out[k] = json!(v.chars().take(500).collect::<String>());
+                }
+            }
+            Ok(out)
         }
         _ => Err("kind is mcp_stdio or mcp_http".into()),
     }
@@ -651,9 +741,11 @@ mod tests {
             kind: kind.into(),
             description: None,
             config,
-            secrets: Secrets { env: HashMap::from([("GREETING".into(), "hi".into())]), headers: HashMap::new() },
+            secrets: Secrets { env: HashMap::from([("GREETING".into(), "hi".into())]), headers: HashMap::new(), client_secret: None },
             tools: vec![],
             approval: "auto".into(),
+            auth: "server".into(),
+            models: vec![],
             updated_at: chrono::Utc::now(),
         }
     }
@@ -673,13 +765,13 @@ done"#;
     async fn stdio_round_trip() {
         let dir = std::env::temp_dir().join(format!("agora-mcp-test-{}", Uuid::new_v4()));
         let d = def("mcp_stdio", json!({ "command": "sh", "args": ["-c", FAKE] }));
-        let conn = Conn::start(&d, &dir, true).await.expect("starts");
+        let conn = Conn::start(&d, &dir, true, None).await.expect("starts");
         assert_eq!(conn.tools.len(), 1);
         assert!(conn.tools[0].read_only);
         let out = conn.call("greet", &json!({}), &CancellationToken::new()).await;
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(out.text, "hi none");
-        assert!(Conn::start(&d, &dir, false).await.is_err(), "programs can be turned off");
+        assert!(Conn::start(&d, &dir, false, None).await.is_err(), "programs can be turned off");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -688,6 +780,11 @@ done"#;
         assert!(clean_config("mcp_http", &json!({ "url": "ftp://x" })).is_err());
         assert_eq!(clean_config("mcp_http", &json!({ "url": " https://x/mcp ", "headers": {} })).unwrap(), json!({ "url": "https://x/mcp" }));
         assert!(clean_config("mcp_stdio", &json!({ "args": [] })).is_err());
+        assert_eq!(
+            clean_config("mcp_http", &json!({ "url": "https://x/mcp", "tokenHeader": "X-Api-Key", "tokenPrefix": "", "scope": " read " })).unwrap(),
+            json!({ "url": "https://x/mcp", "tokenHeader": "X-Api-Key", "scope": "read" })
+        );
+        assert!(clean_config("mcp_http", &json!({ "url": "https://x/mcp", "tokenHeader": "Bad: header" })).is_err());
     }
 
     #[test]

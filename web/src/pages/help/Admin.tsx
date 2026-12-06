@@ -274,9 +274,32 @@ export function McpServers() {
             ['Headers or environment', 'Credentials such as Authorization: Bearer … or API_KEY=…. Stored encrypted and never shown again; Replace sets new ones.'],
             ['Tools', 'Check the connection lists what the server offers. Allow all of its tools (also ones it adds later) or only the ones you tick.'],
             ['Before a tool runs', 'The person allows each call in the chat (Allow / Decline under the call), or calls run without asking.'],
+            ['With which models', "Every model, or only the ones you tick (say, write tools only for your most capable model). With other models its tools aren't offered at all, and the chat doesn't show them."],
             ['Who may use it', 'Everyone, or chosen groups. Switching it off or withdrawing it stops calls at once, also in an answer being written.'],
           ]}
         />
+        <p>
+          <strong>Add a server</strong> first offers a catalogue of well-known servers (GitHub, GitLab, Atlassian, Notion, Linear, Sentry, Stripe, Hugging Face,
+          documentation servers, Grafana, a Playwright browser) with their address, sign-in and a sensible confirmation setting filled in; everything stays
+          editable, and <em>Check the connection</em> shows whether the address is still right.
+        </p>
+      </Section>
+      <Section title="People's own sign-in">
+        <p>For a server at a URL, <em>Sign-in</em> decides whose account the calls use:</p>
+        <Options
+          head={['Sign-in', 'How it works']}
+          rows={[
+            ["The organization's credentials", 'The headers you enter, shared by everyone who may use the server (as before).'],
+            ['Each person pastes a token', 'People paste a token of their own (e.g. a personal access token) under Settings → Tools of your services; Agora checks it by connecting. You choose the header it is sent in (Authorization: Bearer by default) and may link the page where people create one.'],
+            ['Each person signs in (OAuth)', "People click Sign in and log in at the service. Agora follows the MCP authorization spec: it finds the service's authorization server, registers itself there (dynamic client registration) unless you enter a client ID and secret, uses PKCE, and renews access tokens when they run out. Register Agora with the redirect URI {base URL}/api/mcp/oauth/callback when you enter a client ID."],
+          ]}
+        />
+        <ul>
+          <li>Calls then act with each person's own permissions at the service. A person sees the server's tools in the chat once they have connected it.</li>
+          <li>Tokens are stored encrypted per person; people disconnect under Settings. Changing a server's address or its way of signing in signs everyone out of it.</li>
+          <li><em>Check the connection</em> uses your own sign-in: save the server, connect it under Settings, then check again (or type the tool names).</li>
+          <li>Connecting and disconnecting are in the audit log (mcp.connected, mcp.disconnected).</li>
+        </ul>
       </Section>
       <Section title="In the chat">
         <ul>
@@ -287,7 +310,7 @@ export function McpServers() {
       </Section>
       <Section title="What to keep in mind">
         <ul>
-          <li>Everyone who may use a server acts with its credentials, not their own. Give it an account with only the access those people should have, and grant it to the groups that need it.</li>
+          <li>With the organization's credentials, everyone who may use a server acts with them, not their own. Give it an account with only the access those people should have, and grant it to the groups that need it.</li>
           <li>A program runs on the Agora server as its user, in a folder of its own, with none of the server's environment besides PATH, HOME, locale and proxy settings. Start the server with <code>AGORA_MCP_STDIO=false</code> to allow servers at a URL only.</li>
           <li>What a tool returns goes to the model as it is; a server that returns text from outside (mails, web pages) can try to steer the model. Have people confirm calls that change things.</li>
           <li>Every call is listed under Tool activity on the same page and in the audit log (mcp.tool, and mcp.decision for Allow and Decline).</li>

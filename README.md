@@ -27,7 +27,7 @@ when they roll such a tool out.
 - Model picker per chat; Claude's reasoning and local models' `<think>` shown as a collapsible thought process
 - Edit a message or regenerate an answer: each becomes a branch you can flip through (‹ 1 / 2 ›)
 - Answers keep being written when you close the tab; reopen the chat and it picks up the stream; *Stop* at any time
-- Chat list with search, pinning, renaming and automatic titles, grouped by day or project, filtered (active, unread, pinned); chats with an answer being written, an answer not read yet or a tool call waiting for you stand out
+- Chat list with search, pinning, renaming and automatic titles, grouped by day or project, filtered (unread & active by default, or all, pinned, …); chats with an answer being written, an answer not read yet or a tool call waiting for you stand out
 - **Commands** in the message box (`/model`, `/effort`, `/project`, `/server`, `/web`, `/new`, `/retry`, `/export`, …); messages typed while an answer is written are queued and sent after it
 - **`/continue 5h`**: "continue" is sent whenever an answer ends, until then, by the server (also with the browser closed and across restarts), for long unattended work
 - **`/schedule`**: repeating tasks: `/schedule weekdays 08:00 <prompt>` (or `daily`, `mon,thu 09:30`, `every 2h`, …) sends the prompt in that chat on a schedule, by the server, in the person's time zone; scheduled chats are marked in the chat list, which asks before deleting one
@@ -46,10 +46,12 @@ when they roll such a tool out.
 
 **Knowledge (RAG)**
 - **WikiCraft** as a knowledge source: the model searches the wiki while answering (hybrid keyword + semantic retrieval) and cites the pages
+- Everyone connects their **own read-only token**, so the wiki's permissions apply to every search: Agora never sees a page the person couldn't open
 
 **Tools of your services (MCP)**
 - **MCP servers** the Agora server connects to (at a URL, or a program it starts): their tools in every chat, the web app included, for the groups you choose; only the tools you allow; optionally each call confirmed by the person in the chat (who may let a server's read-only tools, or all of them, run without asking in a project of theirs, unless it always asks); every call recorded
-- Everyone connects their **own read-only token**, so the wiki's permissions apply to every search: Agora never sees a page the person couldn't open
+- **Per server or per person**: the organization's credentials, or each person's own (a token they paste, or an **OAuth** sign-in per the MCP authorization spec), so calls act with their permissions
+- A **catalogue** of well-known servers (GitHub, Atlassian, Notion, Linear, Sentry, …) to start from
 
 **Web search, tracked**
 - SearXNG, Brave Search API, Serper (Google results) or Tavily, plus page reads, as tools the model decides to use; or Claude's own web search
@@ -200,9 +202,15 @@ connects to.
 |---|---|
 | **Kind** | an MCP server at a URL (streamable HTTP), or a program the server starts (stdio: command and arguments) |
 | **Headers / environment** | credentials (`Authorization: Bearer …`, `API_KEY=…`): stored encrypted, never shown again; everyone who may use the server acts with them |
+| **Sign-in** (servers at a URL) | the organization's credentials above; or **each person's own**: a token they paste, or an **OAuth** sign-in (MCP authorization: discovery, dynamic client registration or your client ID, PKCE, refresh; redirect URI `{AGORA_BASE_URL}/api/mcp/oauth/callback`) |
 | **Tools** | *Check the connection* lists the server's tools; all of them, or only the ones you tick |
 | **Before a tool runs** | the person allows each call in the chat (they may choose per project, for their own chats, that the server's read-only tools or all its tools run without asking); the person allows each call, always; or calls run without asking |
 | **Who may use it** | everyone, or chosen groups |
+
+*Add a server* starts from a small catalogue of well-known servers (GitHub, GitLab, Atlassian, Notion,
+Linear, Sentry, Stripe, Hugging Face, Context7, Microsoft Learn, Grafana, Playwright) or an empty form.
+Servers people sign in to themselves are connected under *Settings & usage → Tools of your
+services*; their tools are offered to a person once they have, and act with that person's permissions.
 
 People get a toggle with the server's name (or *Tools*) in the message box. Calls show in the
 chat, go to *Tool activity* on the same page and to the audit log (`mcp.tool`, `mcp.decision`).

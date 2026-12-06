@@ -15,6 +15,7 @@ pub mod error;
 pub mod llm;
 pub mod maintenance;
 pub mod mcp;
+pub mod mcp_auth;
 pub mod routes;
 pub mod schedule;
 pub mod settings;

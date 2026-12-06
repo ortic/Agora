@@ -293,7 +293,7 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let sources = if job.knowledge && can { crate::connectors::linked(&state, job.user.id).await.unwrap_or_default() } else { vec![] };
     tools.extend(sources.iter().map(crate::connectors::tool_def));
     let mcp = if job.mcp && can {
-        crate::mcp::tools_for(&state, job.user.id, &job.project.as_ref().map(|p| p.prefs.mcp.clone()).unwrap_or_default()).await
+        crate::mcp::tools_for(&state, job.user.id, job.model.id, &job.project.as_ref().map(|p| p.prefs.mcp.clone()).unwrap_or_default()).await
     } else {
         vec![]
     };

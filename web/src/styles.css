@@ -121,6 +121,15 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
   display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 16px; margin-top: 4px; border-top: 1px solid var(--border);
   font-size: 13px; font-weight: 650; color: var(--text-soft);
 }
+.chat-tabs { display: flex; gap: 2px; min-width: 0; margin-left: -8px; }
+.chat-tabs button {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: none; cursor: pointer;
+  font: inherit; color: var(--text-faint); white-space: nowrap;
+}
+.chat-tabs button:hover { color: var(--text); background: var(--bg-hover); }
+.chat-tabs button.on { color: var(--text); background: var(--bg-hover); }
+.chat-tabs .count { font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); }
+.link-btn { border: 0; padding: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer; text-decoration: underline; }
 .chat-menu { position: relative; }
 .chat-menu > .icon-btn { position: relative; }
 .chat-menu > .icon-btn.on { background: var(--bg-hover); color: var(--text); }
