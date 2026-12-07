@@ -34,18 +34,12 @@ import {
   Wrench,
   AudioLines,
 } from 'lucide-react'
-import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo, type ScheduleInfo } from '../api'
+import { cachedChat, cachedChatNow, keepChat } from '../chatCache'
+import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ChatData, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo, type ScheduleInfo } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { CloudMenu } from '../components/CloudMenu'
 import { conversationTurn, dictationProblem, endConversation, getSpeechPrefs, holdConversation, inConversation, QUIET_MS, read, startConversation, stopReading, turn, useConversation, useDictation, useReading, type SpeechMode } from '../speech'
 
-interface ChatData {
-  chat: Chat
-  /** the name of the chat's project */
-  project: string | null
-  messages: Message[]
-  live: string[]
-}
 
 /** files of a message typed on the start page, until its chat exists (too large for the router's state) */
 let pendingFiles: AttachmentIn[] = []
@@ -307,17 +301,38 @@ export function ChatPage({ me }: { me: Me }) {
     [qc],
   )
 
-  // load the chat into local state (once per chat)
+  // the copy of the chat kept in this browser (chatCache.ts): shown at once, until the server's is here
+  const userId = me.user?.id ?? ''
+  const [cached, setCached] = useState<ChatData | null>(() => (id ? cachedChatNow(id, userId) : null))
   useEffect(() => {
-    if (!data.data || loadedFor.current === data.data.chat.id) return
-    loadedFor.current = data.data.chat.id
-    const c = data.data.chat
-    setMessages(Object.fromEntries(data.data.messages.map((m) => [m.id, m])))
+    if (!id || cached) return
+    let gone = false
+    cachedChat(id, userId).then((d) => !gone && d && setCached(d))
+    return () => {
+      gone = true
+    }
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const shownFrom = useRef<'cache' | 'server' | null>(null)
+  /** the copy is shown and the server's is on its way: nothing is sent from it meanwhile */
+  const refreshing = !!id && loadedFor.current !== id && shownFrom.current === 'cache'
+  const chatRow = useRef<{ chat: Chat; project: string | null } | null>(null)
+
+  // load the chat into local state: the copy kept here first (if any), then the server's (once per chat)
+  useEffect(() => {
+    const fresh = data.data && loadedFor.current !== data.data.chat.id ? data.data : null
+    const d = fresh ?? (!shownFrom.current && !data.data && cached?.chat.id === id ? cached : null)
+    if (!d) return
+    const first = !shownFrom.current
+    shownFrom.current = fresh ? 'server' : 'cache'
+    if (fresh) loadedFor.current = fresh.chat.id
+    chatRow.current = { chat: d.chat, project: d.project }
+    const c = d.chat
+    setMessages(Object.fromEntries(d.messages.map((m) => [m.id, m])))
     setLeafId(c.leafId)
     // back where the person was reading (the page was reloaded), if the chat didn't go on since
-    const pos = loadPos(c.id)
+    const pos = first ? loadPos(c.id) : null
     if (pos?.at && pos.leaf === c.leafId) {
-      const byId = new Map(data.data.messages.map((m) => [m.id, m]))
+      const byId = new Map(d.messages.map((m) => [m.id, m]))
       let depth = 1
       let cur = c.leafId ? byId.get(c.leafId) : undefined
       while (cur && cur.id !== pos.at.id && depth <= byId.size) {
@@ -342,9 +357,11 @@ export function ChatPage({ me }: { me: Me }) {
     setChatProject(c.projectId)
     setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
     setScheduleFor(c.settings.schedule ? { chat: c.id, s: c.settings.schedule } : null)
-    for (const live of data.data.live) follow(live)
+    if (!fresh) return
+    for (const live of fresh.live) follow(live)
     markRead(c.id)
-  }, [data.data]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (userId) keepChat(userId, fresh)
+  }, [data.data, cached]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // a chat started with /clear takes over the settings of the one it was typed in
   useEffect(() => {
@@ -822,7 +839,19 @@ export function ChatPage({ me }: { me: Me }) {
   useEffect(() => {
     // (not before the chat is loaded: it is answered where it stands)
     if (!busy && !held && queued.length && id && lastId && loadedFor.current === id) sendQueued()
-  }, [busy, held, queued, id, lastId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [busy, held, queued, id, lastId, refreshing]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the chat as it is when the person leaves it (or an answer ends) opens at once next time
+  const keepRef = useRef<() => void>(() => {})
+  keepRef.current = () => {
+    const row = chatRow.current
+    if (!id || !userId || !row || loadedFor.current !== id || !Object.keys(messages).length) return
+    keepChat(userId, { chat: { ...row.chat, title, leafId }, project: row.project, messages: Object.values(messages), live: [] })
+  }
+  useEffect(() => {
+    if (!busy) keepRef.current()
+  }, [busy])
+  useEffect(() => () => keepRef.current(), [])
 
   const newChat = () => {
     const carry: Carry = { modelId: model?.id ?? null, webSearch, knowledge, mcp: mcpOn, cloud: cloudOn, effort }
@@ -1110,6 +1139,7 @@ export function ChatPage({ me }: { me: Me }) {
         </div>
       ) : (
         <>
+          {refreshing && <div className="thread-refreshing" role="progressbar" aria-label="Loading the chat" />}
           <div
             className="thread"
             ref={threadRef}
@@ -1132,7 +1162,7 @@ export function ChatPage({ me }: { me: Me }) {
                 const siblings = children[m.parentId ?? 'root']?.filter((s) => s.role === m.role) ?? [m]
                 const settled = i < shown.length - LIVE_TAIL
                 return m.role === 'user' ? (
-                  <UserMessage key={m.id} m={m} siblings={siblings} onSwitch={onSwitch} busy={busy} onEdit={onEdit} settled={settled} />
+                  <UserMessage key={m.id} m={m} siblings={siblings} onSwitch={onSwitch} busy={busy || refreshing} onEdit={onEdit} settled={settled} />
                 ) : (
                   <AssistantMessage
                     key={m.id}
@@ -1142,7 +1172,7 @@ export function ChatPage({ me }: { me: Me }) {
                     onSwitch={onSwitch}
                     streaming={m.id === streamingId || m.status === 'streaming'}
                     speech={me.speech.output}
-                    canRegenerate={!busy && m.id === lastId}
+                    canRegenerate={!busy && !refreshing && m.id === lastId}
                     onRegenerate={onRegenerate}
                     settled={settled}
                   />
@@ -1160,7 +1190,7 @@ export function ChatPage({ me }: { me: Me }) {
                     Sends “{clip(schedule.prompt, 80)}” {schedule.label}; next {clock(schedule.next)}.
                     {schedule.lastError && <span style={{ color: 'var(--danger)' }}> Last time: {schedule.lastError}</span>}
                   </span>
-                  <button className="btn small" disabled={busy} onClick={() => { stick.current = true; send(schedule.prompt, lastId) }}>Run now</button>
+                  <button className="btn small" disabled={busy || refreshing} onClick={() => { stick.current = true; send(schedule.prompt, lastId) }}>Run now</button>
                   <button className="btn small" onClick={() => removeSchedule().catch((e) => setError(e instanceof Error ? e.message : String(e)))}>Remove</button>
                 </div>
               </div>
@@ -1193,7 +1223,8 @@ export function ChatPage({ me }: { me: Me }) {
               effortShown={!!effortShown}
               busy={busy}
               onSend={(t, f) => {
-                if (busy) return setQueued((q) => [...q, { text: t, files: f }])
+                // (the copy kept here may be behind the server: sent once the chat has loaded)
+                if (busy || refreshing) return setQueued((q) => [...q, { text: t, files: f }])
                 if (queued.length) return sendQueued({ text: t, files: f })
                 stick.current = true
                 send(t, lastId, f)

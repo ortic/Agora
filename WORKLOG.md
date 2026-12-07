@@ -679,3 +679,22 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   server limited to model A, A's request offered `tokenmock__whoami` and B's offered no tools; after
   resetting to every model, B got it too. fmt, clippy -D warnings, tests and the web build pass.
 - Not done: limiting single tools of a server per model; the admin dialog wasn't checked in a browser.
+
+## 2026-12-07: chats seen before open at once (kept in the browser)
+
+- What: `web/src/chatCache.ts` keeps chats as last seen: the last 8 in memory (switching chats), the
+  last 30 in IndexedDB `agora-chats` (reload, new tab), per person, emptied on sign-out and when a
+  chat is deleted. `ChatPage` shows the copy at once and loads `GET /api/chats/{id}` as before; the
+  server's copy replaces it entirely (messages gone elsewhere disappear). While the copy is shown
+  (`refreshing`) a thin bar runs over the thread and nothing is sent from it: typed messages are
+  queued and sent once the chat has loaded; edit, regenerate and *Run now* wait. The copy is
+  updated after loading, when an answer ends and when the page is left. `ChatData` moved to api.ts.
+  IndexedDB rather than sessionStorage: its ~5 MB limit is too small for the long chats this is for.
+- Verified: throwaway server 8799 + pg 55449, a chat of 600 messages (3.4 MB JSON), Chromium with
+  `/api/chats/{id}` delayed 3 s (/tmp/pw/chatcache.mjs): first open 3.65 s; back to it in the tab
+  0.2 s; after a reload 0.6 s, both with the bar until the server's copy arrived; a message added
+  on the server meanwhile was absent from the copy and there after loading; sign-out left 0 chats
+  in IndexedDB. Typecheck and web build pass.
+- Not covered: sending while the copy is shown was not tried with a model (the queue is the one
+  used while an answer is written); chats never opened still load in full (paging or `since` on
+  `GET /api/chats/{id}` would be the next step).

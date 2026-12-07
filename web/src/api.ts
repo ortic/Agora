@@ -93,6 +93,16 @@ export interface User {
   status: string
 }
 
+/** `GET /api/chats/{id}`: the chat with all its messages */
+export interface ChatData {
+  chat: Chat
+  /** the name of the chat's project */
+  project: string | null
+  messages: Message[]
+  /** answers being written right now, to be followed */
+  live: string[]
+}
+
 export interface Me {
   user: User | null
   organization: string

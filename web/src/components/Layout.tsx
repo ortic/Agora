@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api'
 import { Avatar } from '../ui'
+import { clearChats, dropChat } from '../chatCache'
 import { notify, notifying, onNotificationClick } from '../notify'
 
 type Filter = 'new' | 'all' | 'active' | 'unread' | 'pinned' | 'scheduled' | 'noProject'
@@ -240,8 +241,9 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   })
   const logout = useMutation({
     mutationFn: () => api.post('/auth/logout'),
-    onSuccess: () => {
+    onSuccess: async () => {
       qc.clear()
+      await clearChats()
       window.location.href = '/'
     },
   })
@@ -504,6 +506,7 @@ function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: 
   const remove = useMutation({
     mutationFn: () => api.del(`/chats/${chat.id}`),
     onSuccess: () => {
+      dropChat(chat.id)
       qc.invalidateQueries({ queryKey: ['chats'] })
       if (active) navigate('/')
     },
