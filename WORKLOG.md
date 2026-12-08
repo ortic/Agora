@@ -698,3 +698,45 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Not covered: sending while the copy is shown was not tried with a model (the queue is the one
   used while an answer is written); chats never opened still load in full (paging or `since` on
   `GET /api/chats/{id}` would be the next step).
+
+## 2026-12-08: connectors of one's own (mailbox, mail and HTTP listeners)
+
+- What: *Connectors* in the sidebar above Projects (`/connectors`, web/src/pages/Connectors.tsx).
+  `crates/mailcp` is the library half of github.com/ortic/rust-mailcp (without its CLI, setup
+  wizard and MCP transports; secrets literal only, `net::forbid_private`, `watch::start` returns
+  its tasks). `user_connectors.rs`: table `user_connectors` (+ `user_connector_events`, migration
+  0019), API `/api/me/connectors` (+ `/check`, `/token`), public `POST /api/hooks/{id}`; one mailcp
+  application per person (an account per mail connector) kept in `state.mail`, rebuilt when a
+  connector's `updated_at` changes; mail tools `mail_…` in chats (chat.rs `run_mail_tool`: asks
+  before writes, recorded in `tool_events`); new mail (IMAP IDLE) and HTTP requests become events,
+  handed to the connector's chat with `send_unattended` like `/schedule` (up to 10 per message,
+  waiting while an answer is written). Admin switch `personalConnectors` (Settings), audit
+  actions `userconnector.*`.
+- Verified: throwaway server 8799 + pg 55448 + GreenMail (docker, 3143/3025) + mock model
+  (/tmp/conn): creating (validation errors), *Check* signs in to IMAP and SMTP; a mail sent to the
+  box arrived in its chat within seconds with its text; hook: 401 without/wrong token, 202 with
+  Bearer and with `?token=`, a repeated `Idempotency-Key` arrived once; in a chat `mail_find` ran
+  unasked, `mail_compose` waited for the decision and the mail reached the other mailbox; tool
+  events and audit rows written. Chromium (/tmp/pw/connectors.mjs): sidebar order, list, both
+  dialogs, token dialog, phone width, no console errors. fmt, clippy -D warnings, unit tests.
+- Not covered: a real provider (Gmail, Fastmail: TLS, app passwords, IDLE over hours); OAuth
+  sign-in isn't there; several replicas (events are deduplicated by key, scheduled mail lives on
+  the replica's disk); the mail tools aren't given to Claude Code models; the admin switch was
+  not clicked through in the browser.
+
+## 2026-12-08: several listeners per mailbox
+
+- What: mail listeners are connectors of their own (kind `mail_listener`, `config.mailboxId`, migration
+  0020 which also converts a mailbox's former `listen` setting): a mailbox can have any number, each
+  with filter, instructions, model and chat; a message goes to every listener it fits. A mailbox is
+  watched while it has an enabled listener; removing a mailbox removes its listeners. Up to 50
+  connectors a person. Page: buttons Mailbox / Mail listener / HTTP listener.
+- Verified: on the test instance (GreenMail), one mailbox with two listeners (all mail / subject
+  "invoice") and a second mailbox with one: "Invoice 43" reached both listeners' chats with their own
+  instructions, mail to the second mailbox its listener only; a listener for someone else's mailbox id
+  is refused; migration 0020 turned the existing `listen` mailbox into a listener keeping its chat.
+  Chromium: list (listeners under their mailbox), the listener dialog, no console errors.
+- Found: of two mails sent within milliseconds, the second became an event only when the next mail
+  arrived: the watcher checks, then starts IDLE, and GreenMail doesn't announce what came in between.
+  IDLE is now refreshed every 2 minutes (crates/mailcp/src/watch.rs), which bounds that delay; the
+  race itself is upstream's (rust-mailcp) and not closed. Not tried against a real IMAP server.

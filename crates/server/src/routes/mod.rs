@@ -84,6 +84,12 @@ pub fn api() -> Router<AppState> {
         .route("/connectors/{id}/token", axum::routing::put(connectors::connect).delete(connectors::disconnect))
         .route("/admin/connectors", get(connectors::admin_list).post(connectors::admin_create))
         .route("/admin/connectors/{id}", patch(connectors::admin_update).delete(connectors::admin_delete))
+        // people's own connectors: their mail, HTTP listeners
+        .route("/me/connectors", get(crate::user_connectors::list).post(crate::user_connectors::create))
+        .route("/me/connectors/{id}", patch(crate::user_connectors::update).delete(crate::user_connectors::delete))
+        .route("/me/connectors/{id}/token", post(crate::user_connectors::new_token))
+        .route("/me/connectors/{id}/check", post(crate::user_connectors::check))
+        .route("/hooks/{id}", post(crate::user_connectors::hook))
         // MCP servers of the organization: tools for models, calls people confirm
         .route("/mcp-servers", get(mcp::mine))
         .route("/mcp-servers/{id}/token", axum::routing::put(mcp::connect_token))

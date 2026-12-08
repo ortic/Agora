@@ -10,6 +10,7 @@ import { AdminPage } from './pages/Admin'
 import { DesktopLink } from './pages/DesktopLink'
 import { HelpPage } from './pages/Help'
 import { ProjectPage, ProjectsPage } from './pages/Projects'
+import { ConnectorsPage } from './pages/Connectors'
 import { CloudPage } from './pages/Cloud'
 
 // (xterm.js is big: loaded when a terminal is opened)
@@ -43,6 +44,7 @@ export function App() {
       <Routes>
         <Route path="/" element={<ChatPage key="new" me={me.data!} />} />
         <Route path="/c/:id" element={<ChatOf me={me.data!} />} />
+        <Route path="/connectors" element={<ConnectorsPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/projects/:id" element={<ProjectPage me={me.data!} />} />
         <Route path="/cloud" element={<CloudPage />} />

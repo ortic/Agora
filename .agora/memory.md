@@ -57,3 +57,10 @@
   Bearer at-N, /tok/mcp X-Api-Key pat-good), flow.sh then chat.sh (mock tool-calling model llm.py);
   server on 8797, throwaway pg `agora-mcpauth-pg` on 55445. /tmp/mcpauth/models.sh checks MCP servers
   limited to models (server 8798, pg on 55446; the mock model's `[]` tool lists are title requests). The MCP catalogue is web/src/pages/admin/mcpCatalogue.ts.
+- Personal connectors check (2026-12-08): /tmp/conn (llm.py mock on 18820 calling `mail_find`/`mail_compose`
+  on "check my mail"/"send a mail", setup.sh), GreenMail `docker run -d --rm --name agora-conn-greenmail -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all
+  -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=me:secret@example.com,bob:secret@example.org -Dgreenmail.users.login=email' -p 127.0.0.1:3025:3025
+  -p 127.0.0.1:3143:3143 greenmail/standalone:2.1.3` (security `plain`, only with `AGORA_FETCH_ALLOW_PRIVATE=true`), /tmp/pw/connectors.mjs.
+  A `curl` that sends a message whose tool call asks for confirmation hangs on the stream: run it with `&`.
+- `crates/mailcp` is vendored from github.com/ortic/rust-mailcp (user's own repo) and keeps upstream's formatting
+  (its own rustfmt.toml, `#![allow(clippy::all)]`); changes to it should stay few and be listed in its lib.rs.

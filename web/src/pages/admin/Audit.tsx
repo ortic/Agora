@@ -24,6 +24,7 @@ const ACTIONS = [
   ['web.', 'Web searches and page reads'],
   ['knowledge.', 'Knowledge searches (wiki)'],
   ['connector.', 'Knowledge sources'],
+  ['userconnector.', 'Personal connectors (mail, HTTP listeners)'],
   ['api.', 'API use'],
   ['audit.', 'Audit access (viewed chats, exports)'],
   ['user.', 'People'],

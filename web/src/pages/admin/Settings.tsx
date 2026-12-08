@@ -16,6 +16,7 @@ interface OrgSettings {
   systemPrompt: string | null
   notice: string | null
   allowUserSystemPrompt: boolean
+  personalConnectors: boolean
   webSearch: {
     engine: 'none' | 'searxng' | 'brave' | 'serper' | 'tavily'
     url: string | null
@@ -130,6 +131,12 @@ export function SettingsAdmin() {
       <label className="check">
         <input type="checkbox" checked={s.allowUserSystemPrompt} onChange={(e) => setS({ ...s, allowUserSystemPrompt: e.target.checked })} />
         People may add their own instructions per chat
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={s.personalConnectors} onChange={(e) => setS({ ...s, personalConnectors: e.target.checked })} />
+        <span>
+          People may connect things of their own under Connectors: their mailbox (models read it in their chats, and write as far as the person allows) and HTTP listeners (what arrives is handed to a chat of theirs)
+        </span>
       </label>
 
       <h2>Budgets & limits</h2>

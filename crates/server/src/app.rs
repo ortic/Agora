@@ -30,6 +30,8 @@ pub struct Inner {
     pub approvals: DashMap<String, crate::mcp::Pending>,
     /// cloud environments this replica runs, by environment id
     pub cloud: DashMap<Uuid, Arc<crate::cloud::vm::Vm>>,
+    /// people's mailboxes (mail connectors) connected on this replica, by person
+    pub mail: DashMap<Uuid, Arc<crate::user_connectors::MailBox>>,
     /// set on SIGTERM
     pub shutting_down: std::sync::atomic::AtomicBool,
 }
@@ -61,6 +63,7 @@ impl AppState {
                 mcp: Default::default(),
                 approvals: DashMap::new(),
                 cloud: DashMap::new(),
+                mail: DashMap::new(),
                 shutting_down: Default::default(),
             }),
         })

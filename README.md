@@ -49,6 +49,7 @@ when they roll such a tool out.
 - Everyone connects their **own read-only token**, so the wiki's permissions apply to every search: Agora never sees a page the person couldn't open
 
 **Tools of your services (MCP)**
+- **Connectors of one's own**: a person connects their **mailbox** (IMAP/SMTP: models find, read and summarize their mail in their chats, and write, file or delete it as far as the person allows, asking first) and **listeners** (new mail, or an HTTP address for webhooks) that hand what arrives to a chat, where a model answers it
 - **MCP servers** the Agora server connects to (at a URL, or a program it starts): their tools in every chat, the web app included, for the groups you choose; only the tools you allow; optionally each call confirmed by the person in the chat (who may let a server's read-only tools, or all of them, run without asking in a project of theirs, unless it always asks); every call recorded
 - **Per server or per person**: the organization's credentials, or each person's own (a token they paste, or an **OAuth** sign-in per the MCP authorization spec), so calls act with their permissions
 - A **catalogue** of well-known servers (GitHub, Atlassian, Notion, Linear, Sentry, …) to start from
@@ -220,6 +221,39 @@ except `PATH`, `HOME`, locale and proxy variables and what you configure; `AGORA
 allows servers at a URL only. For MCP servers on people's own computers, use local connectors
 (Agora Desktop).
 
+## People's own connectors (mail, HTTP listeners)
+
+*Connectors* in the sidebar, above Projects, is where a person connects things for themselves
+(unless *Administration → Settings → People may connect things of their own* is off).
+
+- **A mailbox** (IMAP and SMTP, with a password or app password; servers of common providers are
+  filled in from the address). In the person's chats, models get its tools as `mail_…` (`find`,
+  `read`, `thread`, `attachment`, `compose`, `update`, `folders`, `schedule`, `insights`,
+  `calendar`, `otp`). Reading is always possible; sending, filing and deleting each only if the
+  person ticked it, and then the chat asks before each such call unless they switched that off.
+  Calls are recorded like those of MCP servers. The password is stored encrypted with
+  `AGORA_SECRET_KEY`.
+- **Mail listeners**: any number per mailbox, each with its own filter (senders, subjects),
+  instructions and chat. New inbox messages that pass a listener's filter are handed to its chat;
+  a message that fits several goes to each.
+- **HTTP listeners**, any number, each with its own address, token, instructions and chat: `POST {AGORA_BASE_URL}/api/hooks/{id}` with the token shown once at
+  creation, as `Authorization: Bearer …` or `?token=…`. The body (JSON, a form, text; 256 kB, 120
+  requests an hour) is handed to a chat; an `Idempotency-Key` header makes a repeated request
+  arrive once.
+
+"Handed to a chat" works like `/schedule`: the server sends a message in the connector's own chat
+(made at the first event, in the person's chat list), with the connector's instructions and what
+arrived, and the chat's model answers, with the browser closed. Several events that arrive while
+an answer is written go into the next message together. What arrives is marked as coming from
+outside, but it is still text a model reads: keep "ask me first" on for mailboxes that may send.
+
+The mail code is the library half of [rust-mailcp](https://github.com/ortic/rust-mailcp) in
+`crates/mailcp` (kept as upstream formats it). On the server, secrets are always literal (no
+`env:`/`file:`/`cmd:` references) and mail servers at loopback or private addresses are refused
+unless `AGORA_FETCH_ALLOW_PRIVATE` is on. Scheduled mail and OAuth tokens would live under
+`AGORA_MCP_DIR/mail/<person>`. Not there yet: OAuth sign-in (Gmail and Microsoft 365 without app
+passwords), the local full-text index, and mail tools for Claude Code models.
+
 ## Cloud environments
 
 A virtual machine per person (and per project, when its owner wants one) that Agora runs on its
@@ -343,7 +377,7 @@ cargo test -p agora                          # unit tests
 Commands: `agora serve | migrate | verify-audit | healthcheck`.
 
 Layout: `crates/server` (the binary: `llm/` provider adapters, `chat.rs` and `chat/` answering,
-the tool loop and Claude Code, `connectors.rs` knowledge sources, `mcp.rs` MCP servers,
+the tool loop and Claude Code, `connectors.rs` knowledge sources, `user_connectors.rs` people's own mail and listeners (with `crates/mailcp`), `mcp.rs` MCP servers,
 `desktop.rs` the desktop app's policy and tool bridge, `cloud/` cloud environments (QEMU, the
 runner inside the machines, their tools and files), `web.rs` search and page reads, `audit.rs`,
 `usage.rs`, `sso/`, `routes/`), `web/` (React app). The tests that boot a real VM (`vm_end_to_end`,

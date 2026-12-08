@@ -206,6 +206,7 @@ async fn call_tool(run: &McpRun, params: &Value) -> Value {
         search_key: run.search_key.as_deref(),
         sources: &run.sources,
         mcp: &run.mcp,
+        mail: None,
         cancel: &run.cancel,
         media: &run.media,
         spent: &run.spent,

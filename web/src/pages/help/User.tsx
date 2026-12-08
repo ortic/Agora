@@ -37,6 +37,20 @@ export function Chatting({ me }: { me: Me }) {
           <li>Deleting a project removes its instructions and files. Its chats stay, without the project.</li>
         </ul>
       </Section>
+      {me.personalConnectors && (
+        <Section title="Connectors: your mail, and listeners">
+          <p>
+            Under <Link to="/connectors">Connectors</Link> you connect things for yourself. Nobody else gets them.
+          </p>
+          <ul>
+            <li><b>A mailbox:</b> give its address and password (for Gmail, iCloud, Yahoo and Fastmail an app password). In your chats the model can then find and read your mail: "what did Anna write about the offer?", "summarize today's unread mail". Tick what it may do beyond reading (write, file, delete); it asks you in the chat before each of those unless you switch that off.</li>
+            <li><b>Mail listeners:</b> a listener hands the new messages of a mailbox (all, or only those from certain senders or with certain subjects) to a chat, where a model does what your instructions say: summarize it, draft an answer, tell you what is urgent.</li>
+            <li><b>An HTTP listener:</b> an address with a token, shown once. What another system sends there (a failed build, a form, an alert) is handed to a chat in the same way.</li>
+            <li>You can have as many mailboxes and listeners as you need, several listeners per mailbox too. Each listener has its own instructions and one chat in your chat list. It is answered with the browser closed and counts toward your usage like any chat; there you change its model. Switch a connector off to pause it.</li>
+            <li>Mail and requests come from outside and can contain text written to mislead a model. That is why sending and changing mail asks you first.</li>
+          </ul>
+        </Section>
+      )}
       <Section title="What a message can carry">
         <ul>
           <li><b>Images and PDFs:</b> the Attach button, or drop or paste them into the message box. Up to 8 files, images up to 5 MB, 20 MB per message. The button is off for models that can't read them.</li>

@@ -323,6 +323,8 @@ struct Tooling<'a> {
     sources: &'a [crate::connectors::Linked],
     /// tools of the organization's MCP servers
     mcp: &'a [crate::mcp::McpTool],
+    /// the person's mail
+    mail: Option<&'a crate::user_connectors::MailTools>,
     cancel: &'a CancellationToken,
     /// images and documents a tool call returned, until its result is built (by the call's address)
     media: &'a Mutex<HashMap<usize, Vec<llm::Media>>>,
@@ -623,6 +625,11 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         vec![]
     };
     tools.extend(mcp.iter().filter(|t| !tools.iter().any(|x| x.name == t.def.name)).map(|t| t.def.clone()).collect::<Vec<_>>());
+    // the person's own mail (their mail connectors)
+    let mail = if job.model.cap("tools") && job.settings.personal_connectors { crate::user_connectors::mail_tools(&state, job.user.id).await } else { None };
+    if let Some(m) = &mail {
+        tools.extend(m.defs.iter().filter(|d| !tools.iter().any(|x| x.name == d.name)).cloned().collect::<Vec<_>>());
+    }
     // tools on the person's computer; ours win when a name is taken
     let desktop = job.desktop.as_ref().filter(|_| job.model.cap("tools"));
     if let Some(d) = desktop {
@@ -677,7 +684,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     };
     let mut req = llm::Request {
         model: job.model.model.clone(),
-        system: Some(system_prompt(&job, engine || native, &sources, &mcp)),
+        system: Some(system_prompt(&job, engine || native, &sources, &mcp) + &mail.as_ref().map(|m| m.note()).unwrap_or_default()),
         messages: vec![],
         tools: tools.clone(),
         native_search: native.then(|| llm::NativeSearch { max_uses: ws.max_tool_calls.max(1), blocked_domains: ws.blocked_domains.clone() }),
@@ -704,6 +711,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         search_key: search_key.as_deref(),
         sources: &sources,
         mcp: &mcp,
+        mail: mail.as_ref(),
         cancel: &cancel,
         media: &media,
         spent: &spent,
@@ -953,6 +961,9 @@ fn reads_only(job: &Job, sources: &[crate::connectors::Linked], mcp: &[crate::mc
     if matches!(name, WEB_SEARCH | FETCH_URL | TASK) || sources.iter().any(|s| s.tool == name) {
         return true;
     }
+    if crate::user_connectors::mail_reads(name) && !mcp.iter().any(|t| t.def.name == name) {
+        return true;
+    }
     // (a call that waits for the person's confirmation runs on its own)
     if let Some(t) = mcp.iter().find(|t| t.def.name == name) {
         return t.read_only && t.approval == "auto";
@@ -1053,6 +1064,9 @@ async fn run_tool(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, agent:
     let ours = call.name == WEB_SEARCH || call.name == FETCH_URL || sources.iter().any(|s| s.tool == call.name);
     if !ours && let Some(tool) = t.mcp.iter().find(|m| m.def.name == call.name) {
         return run_mcp_tool(job, hub, tool, call, t, agent).await;
+    }
+    if !ours && let Some(mail) = t.mail.filter(|m| m.has(&call.name)) {
+        return run_mail_tool(job, hub, mail, call, t, agent).await;
     }
     if !ours && let Some(session) = &job.desktop {
         if call.name == TASK && agent.is_none() && session.policy.general.subagents {
@@ -1266,6 +1280,68 @@ async fn kept_media(state: &AppState, message: Uuid, files: &[llm::Media]) -> Va
         out.push(v);
     }
     Value::Array(out)
+}
+
+/// Runs a tool of the person's mail connectors: asks them first before anything is sent or
+/// changed (unless they switched that off), shows the call in the chat and records it.
+async fn run_mail_tool(
+    job: &Job,
+    hub: &Hub,
+    mail: &crate::user_connectors::MailTools,
+    call: &ToolCall,
+    t: &Tooling<'_>,
+    agent: Option<&str>,
+) -> (String, bool) {
+    let started = Instant::now();
+    let state = &job.state;
+    let uid = new_id().to_string();
+    let input = &crate::desktop::scrub(&call.input);
+    let name = call.name.strip_prefix("mail_").unwrap_or(&call.name);
+    let part = |status: &str, output: &str, error: Option<&str>| {
+        json!({ "type": "part", "part": {
+            "type": "tool", "id": uid, "agent": agent, "feature": "mcp", "connector": "Mail",
+            "tool": name, "input": input, "status": status, "output": crate::desktop::shown(output), "error": error } })
+    };
+    let run = async {
+        hub.publish(part("running", "", None));
+        let (text, is_error) = mail.call(&call.name, &call.input, t.cancel).await;
+        (text, if is_error { "error" } else { "ok" })
+    };
+    let (text, status) = if mail.asks(&call.name, &call.input) {
+        hub.publish(part("asking", "", None));
+        match crate::mcp::ask(state, job.user.id, job.chat_id, &uid, t.cancel).await {
+            Some(true) => run.await,
+            Some(false) => ("The user declined this action.".to_string(), "denied"),
+            None if t.cancel.is_cancelled() => ("Stopped by the user.".to_string(), "error"),
+            None => ("The user didn't confirm this action in time; it didn't run.".to_string(), "timeout"),
+        }
+    } else {
+        run.await
+    };
+    hub.publish(match status {
+        "ok" => part("done", &text, None),
+        s => part(s, "", Some(&text)),
+    });
+    let res = sqlx::query(
+        "INSERT INTO tool_events (id, user_id, chat_id, message_id, feature, connector, tool, input, status, error, result_chars, duration_ms)
+         VALUES ($1, $2, $3, $4, 'mcp', 'Mail', $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(new_id())
+    .bind(job.user.id)
+    .bind(job.chat_id)
+    .bind(job.assistant_msg)
+    .bind(name)
+    .bind(input)
+    .bind(status)
+    .bind((status != "ok").then(|| text.chars().take(2000).collect::<String>()))
+    .bind(text.chars().count().min(i32::MAX as usize) as i32)
+    .bind(started.elapsed().as_millis().min(i32::MAX as u128) as i32)
+    .execute(&state.db)
+    .await;
+    if let Err(e) = res {
+        tracing::error!("tool event record failed: {e}");
+    }
+    (text, status != "ok")
 }
 
 /// Runs a tool of one of the organization's MCP servers: asks the person first when the server

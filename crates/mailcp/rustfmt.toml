@@ -1,0 +1,2 @@
+# kept as upstream (rust-mailcp) formats it: rustfmt's defaults, not the workspace's
+edition = "2024"

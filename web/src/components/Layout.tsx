@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  CalendarClock, Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
+  Cable, CalendarClock, Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, FolderKanban, LogOut, Menu, MessageSquarePlus, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
   Shield, SlidersHorizontal, Trash2, X,
 } from 'lucide-react'
 import { api, canAudit, type ChatSummary, type CloudInfo, type Me } from '../api'
@@ -408,6 +408,9 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
           )}
         </nav>
         <div className="sidebar-foot">
+          <NavLink to="/connectors" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
+            <Cable size={16} /> Connectors
+          </NavLink>
           <NavLink to="/projects" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
             <FolderKanban size={16} /> Projects
           </NavLink>

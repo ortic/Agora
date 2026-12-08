@@ -31,6 +31,8 @@ pub struct Settings {
     pub notice: Option<String>,
     /// May people set a system prompt of their own per chat?
     pub allow_user_system_prompt: bool,
+    /// May people connect things of their own (their mail, HTTP listeners) under Connectors?
+    pub personal_connectors: bool,
     pub web_search: WebSearch,
     pub speech: Speech,
 }
@@ -112,6 +114,7 @@ impl Default for Settings {
             system_prompt: None,
             notice: None,
             allow_user_system_prompt: true,
+            personal_connectors: true,
             web_search: WebSearch::default(),
             speech: Speech::default(),
         }

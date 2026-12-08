@@ -21,5 +21,6 @@ pub mod schedule;
 pub mod settings;
 pub mod sso;
 pub mod usage;
+pub mod user_connectors;
 pub mod web;
 pub mod web_assets;

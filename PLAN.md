@@ -145,7 +145,8 @@ browser ── /api (JSON, SSE) ──► agora (axum)
 ### 4.7 Integration
 - [x] P0 OpenAI-compatible API (`/api/v1/models`, `/api/v1/chat/completions`, streaming) with personal tokens: same access rules, budgets, usage and audit
 - [ ] P1 Anthropic-compatible `/api/v1/messages` passthrough for Claude-native tools
-- [ ] P2 Webhooks
+- [x] P2 Incoming webhooks: people's HTTP listeners (Connectors), handed to a chat
+- [ ] P2 Outgoing webhooks
 
 ### 4.8 Agora Desktop (client in ../AgoraDesktop)
 - [x] P1 Device sign-in confirmed in the web app (code shown by the app; works with SSO); device tokens (`agd_…`); devices listed per person, sign-out by the person or an admin

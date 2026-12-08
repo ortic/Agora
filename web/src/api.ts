@@ -110,6 +110,8 @@ export interface Me {
   webSearch: boolean
   defaultModelId: string | null
   allowUserSystemPrompt: boolean
+  /** may connect a mailbox and HTTP listeners under Connectors */
+  personalConnectors: boolean
   /** may sign in with Agora Desktop */
   desktop: boolean
   /** dictation and reading aloud: off, by the browser itself, or by the organization's speech service */
