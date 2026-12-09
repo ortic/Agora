@@ -33,6 +33,7 @@ import {
   TriangleAlert,
   Wrench,
   AudioLines,
+  Image as ImageIcon,
   FileDiff,
 } from 'lucide-react'
 import { cachedChat, cachedChatNow, keepChat } from '../chatCache'
@@ -1975,6 +1976,7 @@ export function backgroundCommands(parts: Part[]): Map<string, string> {
 function toolSummary(p: ToolPart, commands?: Map<string, string>): { verb: string; what: string; mono: boolean } {
   const i = p.input ?? {}
   const cmd = () => commands?.get(str(i.id)) || str(i.id)
+  if (p.feature === 'generate') return { verb: p.tool === 'generate_audio' ? `Speech by ${p.connector}:` : `Picture by ${p.connector}:`, what: str(i.prompt) || str(i.text), mono: false }
   switch (p.feature === 'connector' || p.feature === 'mcp' ? '' : p.tool) {
     case 'run_command': return { verb: 'Run', what: str(i.command), mono: true }
     case 'command_output': return { verb: 'Follow', what: cmd(), mono: true }
@@ -2024,10 +2026,10 @@ function Decide({ id }: { id: string }) {
 
 /** A tool call (on the person's computer through Agora Desktop, or of an MCP server): what it did, and its output when opened. */
 export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<string, string> }) {
-  const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : Plug
+  const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : p.feature === 'generate' ? (p.tool === 'generate_audio' ? AudioLines : ImageIcon) : Plug
   const s = toolSummary(p, commands)
   const i = p.input ?? {}
-  const builtin = p.feature !== 'connector' && p.feature !== 'mcp'
+  const builtin = p.feature !== 'connector' && p.feature !== 'mcp' && p.feature !== 'generate'
   const failed = p.status !== 'running' && p.status !== 'done'
   const asking = p.status === 'asking'
   const call = (
@@ -2068,16 +2070,18 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
         )}
         {p.error && <div className="error-text" style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{p.error}</div>}
         {p.output && <pre className="out">{p.output}</pre>}
-        {p.media?.map((f, i) => (
-          <div key={i} className="faint" style={{ fontSize: 13 }}>
-            Shown to the model: {f.name}
-          </div>
-        ))}
+        {p.feature !== 'generate' &&
+          p.media?.map((f, i) => (
+            <div key={i} className="faint" style={{ fontSize: 13 }}>
+              Shown to the model: {f.name}
+            </div>
+          ))}
       </div>
     </details>
   )
   const shown = p.media?.filter((f) => f.id && f.mediaType.startsWith('image/')) ?? []
-  if (shown.length === 0) return call
+  const sounds = p.media?.filter((f) => f.id && f.mediaType.startsWith('audio/')) ?? []
+  if (shown.length === 0 && sounds.length === 0) return call
   return (
     <>
       {call}
@@ -2086,6 +2090,12 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
           <a key={f.id} href={`/api/attachments/${f.id}`} target="_blank" rel="noreferrer" title={f.name}>
             <img src={`/api/attachments/${f.id}`} alt={f.name} loading="lazy" />
           </a>
+        ))}
+        {sounds.map((f) => (
+          <div key={f.id} className="tool-audio">
+            <audio controls preload="metadata" src={`/api/attachments/${f.id}`} />
+            <a href={`/api/attachments/${f.id}`} download={f.name} className="faint">Download</a>
+          </div>
         ))}
       </div>
     </>

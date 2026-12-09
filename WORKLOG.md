@@ -741,6 +741,26 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   IDLE is now refreshed every 2 minutes (crates/mailcp/src/watch.rs), which bounds that delay; the
   race itself is upstream's (rust-mailcp) and not closed. Not tried against a real IMAP server.
 
+## 2026-12-09 — Pictures and speech by other models
+
+- A model of an OpenAI-compatible provider can be marked "makes pictures" or "makes speech"
+  (`capabilities.generates` = `image` | `audio`, price in `params.unitPrice`: per picture or per
+  million characters; default voice `params.voice`). No migration: both live in the JSON columns.
+- Such models leave the model picker, `/v1/models` and `catalog::for_user`; chat models with tools
+  get `generate_image` (prompt, size, model) / `generate_audio` (text, voice, instructions, model)
+  for the ones the person may use (`chat/generate.rs`, also offered to Claude Code over its MCP).
+- `llm::openai::generate_image` (b64_json or a URL it downloads) and `generate_speech`; the type is
+  sniffed from the bytes. The result is a tool part (`feature: generate`) with media kept as an
+  attachment (audio types now kept too); pictures go back to models with vision. Usage recorded
+  under the generating model (`source = 'generate'`, tokens + units × unitPrice, via
+  `usage::record_extra`), added to the message's cost; tool_events + audit `generate.image|audio`.
+- Web: picture/speech summary lines, an audio player with download, admin "What it does" field.
+- Verified end to end with a mock provider (chat tool calls, `/images/generations`,
+  `/audio/speech`): picker hides the generators, image reaches the chat model as image_url, costs
+  0.04 per picture and 15/M chars recorded, player plays a WAV in headless Chromium.
+- Not done: Gemini/OpenRouter image output through chat completions (`modalities`), music or sound
+  effects APIs, image editing (an input image), streaming audio.
+
 ## 2026-12-09 — File changes side panel in the chat
 
 - Web only: `components/ChangesPanel.tsx` collects the `write_file`/`edit_file` calls (feature
