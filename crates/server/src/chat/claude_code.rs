@@ -131,6 +131,7 @@ pub struct McpRun {
     ep: llm::Endpoint,
     sources: Vec<crate::connectors::Linked>,
     mcp: Vec<crate::mcp::McpTool>,
+    generators: Vec<ModelRow>,
     search_key: Option<String>,
     tools: Vec<ToolDef>,
     /// tool calls left for this answer
@@ -206,6 +207,7 @@ async fn call_tool(run: &McpRun, params: &Value) -> Value {
         search_key: run.search_key.as_deref(),
         sources: &run.sources,
         mcp: &run.mcp,
+        generators: &run.generators,
         mail: None,
         cancel: &run.cancel,
         media: &run.media,
@@ -293,6 +295,8 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let mut tools = tool_defs(engine, engine && ws.fetch_enabled);
     let sources = if job.knowledge && can { crate::connectors::linked(&state, job.user.id).await.unwrap_or_default() } else { vec![] };
     tools.extend(sources.iter().map(crate::connectors::tool_def));
+    let generators = if can { crate::catalog::generators(&state, &job.user).await } else { vec![] };
+    tools.extend(super::generate::tool_defs(&generators));
     let mcp = if job.mcp && can {
         crate::mcp::tools_for(&state, job.user.id, job.model.id, &job.project.as_ref().map(|p| p.prefs.mcp.clone()).unwrap_or_default()).await
     } else {
@@ -309,7 +313,7 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let tool_secs = desktop.map_or(600, |d| d.policy.general.tool_timeout_secs.clamp(10, 86_400));
     // a call of an MCP server may wait for the person's confirmation, then run
     let tool_secs = if mcp.is_empty() { tool_secs } else { tool_secs.max((crate::mcp::APPROVAL_TIMEOUT + crate::mcp::CALL_TIMEOUT).as_secs()) };
-    let system = system_prompt(&job, engine, &sources, &mcp) + &tools_note(&tools, subagents);
+    let system = system_prompt(&job, engine, &sources, &mcp) + &super::generate::note(&generators) + &tools_note(&tools, subagents);
     let code_tools = tools.iter().any(|t| t.name == "run_command");
 
     let flushing = CancellationToken::new();
@@ -379,6 +383,7 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         ep: ep.clone(),
         sources,
         mcp,
+        generators,
         search_key,
         tools,
         budget: Mutex::new(limits.calls),

@@ -394,7 +394,8 @@ export interface ToolPart {
   /** the sub-agent that made the call */
   agent?: string | null
   /** mcp: a tool of one of the organization's MCP servers (run by the server) */
-  feature: 'code' | 'browser' | 'connector' | 'mcp'
+  /** generate: a picture or speech made by another model (`connector`: its name) */
+  feature: 'code' | 'browser' | 'connector' | 'mcp' | 'generate'
   connector: string | null
   tool: string
   input: Record<string, unknown> | null

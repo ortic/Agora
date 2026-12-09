@@ -21,6 +21,7 @@ use crate::llm::{self, Block, Event, Kind, Msg, Role, SearchHit, Stop, ToolCall,
 use crate::settings::Settings;
 
 mod claude_code;
+mod generate;
 pub use claude_code::{McpRun, mcp_endpoint};
 
 /// An answer being generated on this replica.
@@ -323,6 +324,8 @@ struct Tooling<'a> {
     sources: &'a [crate::connectors::Linked],
     /// tools of the organization's MCP servers
     mcp: &'a [crate::mcp::McpTool],
+    /// models that make pictures and sound for this one
+    generators: &'a [ModelRow],
     /// the person's mail
     mail: Option<&'a crate::user_connectors::MailTools>,
     cancel: &'a CancellationToken,
@@ -619,6 +622,9 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let mut tools = tool_defs(engine, fetch);
     let sources = if job.knowledge && job.model.cap("tools") { crate::connectors::linked(&state, job.user.id).await.unwrap_or_default() } else { vec![] };
     tools.extend(sources.iter().map(crate::connectors::tool_def));
+    // pictures and sound by other models
+    let generators = if job.model.cap("tools") { crate::catalog::generators(&state, &job.user).await } else { vec![] };
+    tools.extend(generate::tool_defs(&generators));
     let mcp = if job.mcp && job.model.cap("tools") {
         crate::mcp::tools_for(&state, job.user.id, job.model.id, &job.project.as_ref().map(|p| p.prefs.mcp.clone()).unwrap_or_default()).await
     } else {
@@ -684,7 +690,9 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     };
     let mut req = llm::Request {
         model: job.model.model.clone(),
-        system: Some(system_prompt(&job, engine || native, &sources, &mcp) + &mail.as_ref().map(|m| m.note()).unwrap_or_default()),
+        system: Some(
+            system_prompt(&job, engine || native, &sources, &mcp) + &mail.as_ref().map(|m| m.note()).unwrap_or_default() + &generate::note(&generators),
+        ),
         messages: vec![],
         tools: tools.clone(),
         native_search: native.then(|| llm::NativeSearch { max_uses: ws.max_tool_calls.max(1), blocked_domains: ws.blocked_domains.clone() }),
@@ -711,6 +719,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         search_key: search_key.as_deref(),
         sources: &sources,
         mcp: &mcp,
+        generators: &generators,
         mail: mail.as_ref(),
         cancel: &cancel,
         media: &media,
@@ -958,7 +967,7 @@ struct Outcome {
 /// Whether a tool only reads (searches, page fetches, reading the project, sub-agents): such
 /// calls of one turn run at the same time.
 fn reads_only(job: &Job, sources: &[crate::connectors::Linked], mcp: &[crate::mcp::McpTool], name: &str) -> bool {
-    if matches!(name, WEB_SEARCH | FETCH_URL | TASK) || sources.iter().any(|s| s.tool == name) {
+    if matches!(name, WEB_SEARCH | FETCH_URL | TASK) || generate::is_generate(name) || sources.iter().any(|s| s.tool == name) {
         return true;
     }
     if crate::user_connectors::mail_reads(name) && !mcp.iter().any(|t| t.def.name == name) {
@@ -1061,6 +1070,9 @@ async fn run_tool(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, agent:
         return (over, true);
     }
     let started = Instant::now();
+    if generate::is_generate(&call.name) && !t.generators.is_empty() {
+        return generate::run(job, hub, call, t, agent).await;
+    }
     let ours = call.name == WEB_SEARCH || call.name == FETCH_URL || sources.iter().any(|s| s.tool == call.name);
     if !ours && let Some(tool) = t.mcp.iter().find(|m| m.def.name == call.name) {
         return run_mcp_tool(job, hub, tool, call, t, agent).await;
@@ -1258,8 +1270,10 @@ async fn kept_media(state: &AppState, message: Uuid, files: &[llm::Media]) -> Va
     let mut out = Vec::new();
     for m in files {
         let mut v = json!({ "name": m.name, "mediaType": m.media_type });
-        if matches!(m.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
-            && let Ok(data) = base64::engine::general_purpose::STANDARD.decode(m.data.as_bytes())
+        if matches!(
+            m.media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "audio/mpeg" | "audio/wav" | "audio/ogg" | "audio/flac" | "audio/aac"
+        ) && let Ok(data) = base64::engine::general_purpose::STANDARD.decode(m.data.as_bytes())
             && data.len() <= SHOWN_IMAGE_MAX
         {
             let id = new_id();

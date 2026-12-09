@@ -812,7 +812,7 @@ pub async fn stop(State(state): State<AppState>, CurrentUser(user): CurrentUser,
 
 /// Models the person may use.
 pub async fn models(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
-    let ms = crate::catalog::accessible(&state, &user).await?;
+    let ms = crate::catalog::chat_models(&state, &user).await?;
     let s = crate::settings::load(&state).await?;
     Ok(Json(json!(
         ms.iter()

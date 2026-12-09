@@ -32,6 +32,16 @@ pub async fn record(state: &AppState, r: Record<'_>) -> f64 {
 pub async fn record_reported(state: &AppState, r: Record<'_>, reported: f64) -> f64 {
     let priced = r.model.cost(&r.usage);
     let cost = if priced > 0.0 { priced } else { reported.max(0.0) };
+    insert(state, r, cost).await
+}
+
+/// Stores a usage event that costs `extra` besides its tokens (pictures, characters spoken).
+pub async fn record_extra(state: &AppState, r: Record<'_>, extra: f64) -> f64 {
+    let cost = r.model.cost(&r.usage) + extra.max(0.0);
+    insert(state, r, cost).await
+}
+
+async fn insert(state: &AppState, r: Record<'_>, cost: f64) -> f64 {
     let res = sqlx::query(
         "INSERT INTO usage_events (id, user_id, chat_id, message_id, model_id, provider_id, model_name, source, input_tokens, output_tokens,
                                    cache_read_tokens, cache_write_tokens, provider_searches, cost_usd, latency_ms, status, error)

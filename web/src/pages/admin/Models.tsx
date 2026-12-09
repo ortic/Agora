@@ -30,8 +30,10 @@ interface AdminModel {
   searchPrice: number
   contextWindow: number | null
   maxOutputTokens: number | null
-  capabilities: { vision?: boolean; tools?: boolean; reasoning?: boolean }
-  params: { effort?: string; systemPrompt?: string; temperature?: number }
+  /** generates: makes pictures or speech for chat models instead of answering in chats */
+  capabilities: { vision?: boolean; tools?: boolean; reasoning?: boolean; generates?: 'image' | 'audio' }
+  /** unitPrice: USD per picture, or per million characters spoken */
+  params: { effort?: string; systemPrompt?: string; temperature?: number; unitPrice?: number; voice?: string }
   access: 'all' | 'groups'
   position: number
   providerKind: string
@@ -325,6 +327,9 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
     vision: model?.capabilities.vision ?? providerKind !== 'openai',
     tools: model?.capabilities.tools ?? true,
     reasoning: model?.capabilities.reasoning ?? false,
+    generates: model?.capabilities.generates ?? '',
+    unitPrice: model?.params.unitPrice != null ? String(model.params.unitPrice) : '',
+    voice: model?.params.voice ?? '',
     effort: model?.params.effort ?? '',
     systemPrompt: model?.params.systemPrompt ?? '',
     temperature: model?.params.temperature != null ? String(model.params.temperature) : '',
@@ -340,6 +345,8 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
       params.effort = f.effort || undefined
       params.systemPrompt = f.systemPrompt || undefined
       params.temperature = n(f.temperature) ?? undefined
+      params.unitPrice = f.generates ? n(f.unitPrice) ?? undefined : undefined
+      params.voice = f.generates === 'audio' ? f.voice.trim() || undefined : undefined
       const body = {
         providerId,
         model: f.model,
@@ -352,7 +359,7 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
         cacheWritePrice: n(f.cacheWritePrice) ?? undefined,
         contextWindow: n(f.contextWindow),
         maxOutputTokens: n(f.maxOutputTokens),
-        capabilities: { vision: f.vision, tools: f.tools, reasoning: f.reasoning },
+        capabilities: f.generates ? { generates: f.generates, tools: false } : { vision: f.vision, tools: f.tools, reasoning: f.reasoning },
         params,
         access: f.access,
         groupIds: [...f.groupIds],
@@ -392,7 +399,36 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
         <span>Description (shown in the model picker)</span>
         <input className="input" value={f.description} onChange={text('description')} placeholder="e.g. Fast, runs in our data centre: fine for confidential data" />
       </label>
-      <h3>Prices (USD per million tokens)</h3>
+      {(model?.providerKind ?? providerKind) === 'openai' && (
+        <label className="field">
+          <span>What it does</span>
+          <select className="input" value={f.generates} onChange={text('generates')}>
+            <option value="">Answers in chats</option>
+            <option value="image">Makes pictures for chat models (/images/generations)</option>
+            <option value="audio">Makes speech for chat models (/audio/speech)</option>
+          </select>
+          {f.generates && (
+            <span className="hint">
+              Not offered in the model picker: chat models that use tools get the tool <code>{f.generates === 'image' ? 'generate_image' : 'generate_audio'}</code> for it, when the person may use this model.
+            </span>
+          )}
+        </label>
+      )}
+      {f.generates && (
+        <div className="two-col">
+          <label className="field">
+            <span>{f.generates === 'image' ? 'Price per picture (USD)' : 'Price per million characters (USD)'}</span>
+            <input className="input" inputMode="decimal" value={f.unitPrice} onChange={text('unitPrice')} placeholder="0" />
+          </label>
+          {f.generates === 'audio' && (
+            <label className="field">
+              <span>Default voice</span>
+              <input className="input mono" value={f.voice} onChange={text('voice')} placeholder="alloy" />
+            </label>
+          )}
+        </div>
+      )}
+      <h3>Prices (USD per million tokens{f.generates ? ', for models that count them' : ''})</h3>
       <div className="two-col">
         <label className="field"><span>Input</span><input className="input" inputMode="decimal" value={f.inputPrice} onChange={text('inputPrice')} /></label>
         <label className="field"><span>Output</span><input className="input" inputMode="decimal" value={f.outputPrice} onChange={text('outputPrice')} /></label>
@@ -400,6 +436,7 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
         <label className="field"><span>Cache write</span><input className="input" inputMode="decimal" value={f.cacheWritePrice} onChange={text('cacheWritePrice')} /></label>
       </div>
       <div className="hint" style={{ marginTop: -8, marginBottom: 12 }}>Local models: enter 0, or an internal rate to make costs comparable.</div>
+      {!f.generates && <>
       <h3>Limits & behaviour</h3>
       <div className="two-col">
         <label className="field"><span>Context window (tokens)</span><input className="input" inputMode="numeric" value={f.contextWindow} onChange={text('contextWindow')} /></label>
@@ -423,6 +460,9 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
         <label className="check"><input type="checkbox" checked={f.tools} onChange={(e) => setF({ ...f, tools: e.target.checked })} /> Tools (web search)</label>
         <label className="check"><input type="checkbox" checked={f.vision} onChange={(e) => setF({ ...f, vision: e.target.checked })} /> Images</label>
         <label className="check"><input type="checkbox" checked={f.reasoning} onChange={(e) => setF({ ...f, reasoning: e.target.checked })} /> Shows its thinking (Claude)</label>
+      </div>
+      </>}
+      <div className="row" style={{ gap: 18 }}>
         <label className="check"><input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} /> Enabled</label>
       </div>
       <h3>Who may use it</h3>

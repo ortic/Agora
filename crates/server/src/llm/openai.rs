@@ -347,9 +347,120 @@ pub async fn speak(http: &reqwest::Client, ep: &Endpoint, model: &str, voice: &s
     .await
 }
 
+/// A picture or a sound a model made.
+#[derive(Debug, Clone, Default)]
+pub struct Generated {
+    pub data: Vec<u8>,
+    pub media_type: String,
+    /// the prompt as the model rewrote it (DALL·E 3)
+    pub revised_prompt: Option<String>,
+    /// tokens, for models that count them (gpt-image)
+    pub usage: Usage,
+}
+
+/// The type of a picture or sound, from its first bytes.
+pub fn sniff(data: &[u8]) -> Option<&'static str> {
+    Some(match data {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => "audio/wav",
+        [b'I', b'D', b'3', ..] | [0xFF, 0xFB | 0xFA | 0xF3 | 0xF2 | 0xE3 | 0xE2, ..] => "audio/mpeg",
+        [b'O', b'g', b'g', b'S', ..] => "audio/ogg",
+        [b'f', b'L', b'a', b'C', ..] => "audio/flac",
+        [0xFF, 0xF1 | 0xF9, ..] => "audio/aac",
+        _ => return None,
+    })
+}
+
+/// Text to picture (`POST {base}/images/generations`): OpenAI's gpt-image and DALL·E, and
+/// servers that copy the endpoint (LiteLLM, OpenRouter, LocalAI, …). The picture comes back
+/// as base64 or as a URL it is downloaded from.
+pub async fn generate_image(
+    http: &reqwest::Client,
+    ep: &Endpoint,
+    model: &str,
+    prompt: &str,
+    size: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<Generated, LlmError> {
+    let mut body = json!({ "model": model, "prompt": prompt, "n": 1 });
+    if let Some(s) = size.filter(|s| !s.trim().is_empty()) {
+        body["size"] = json!(s.trim());
+    }
+    let body = serde_json::to_vec(&body).map_err(|e| LlmError::Http(e.to_string()))?;
+    let resp = super::send(
+        || request(http, ep, reqwest::Method::POST, "/images/generations").header("content-type", "application/json").body(body.clone()),
+        cancel,
+        ep.timeout_secs,
+    )
+    .await?;
+    let v: Value = resp.json().await.map_err(|e| LlmError::Http(format!("the image service's answer can't be read: {e}")))?;
+    let first = &v["data"][0];
+    let data = if let Some(b64) = first["b64_json"].as_str() {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|_| LlmError::Http("the image service sent an unreadable picture".into()))?
+    } else if let Some(url) = first["url"].as_str() {
+        let r = http.get(url).send().await.map_err(|e| LlmError::Http(format!("the picture couldn't be downloaded: {e}")))?;
+        if !r.status().is_success() {
+            return Err(LlmError::Http(format!("the picture couldn't be downloaded ({})", r.status())));
+        }
+        r.bytes().await.map_err(|e| LlmError::Http(format!("the picture couldn't be downloaded: {e}")))?.to_vec()
+    } else {
+        return Err(LlmError::Http("the image service's answer has no picture".into()));
+    };
+    let media_type =
+        sniff(&data).filter(|t| t.starts_with("image/")).ok_or_else(|| LlmError::Http("the image service sent something that isn't a picture".into()))?;
+    let u = &v["usage"];
+    Ok(Generated {
+        data,
+        media_type: media_type.into(),
+        revised_prompt: first["revised_prompt"].as_str().map(String::from),
+        usage: Usage { input: u["input_tokens"].as_i64().unwrap_or(0), output: u["output_tokens"].as_i64().unwrap_or(0), ..Default::default() },
+    })
+}
+
+/// Text to sound (`POST {base}/audio/speech`) with a voice and, for models that take them,
+/// instructions on how to speak; as MP3.
+pub async fn generate_speech(
+    http: &reqwest::Client,
+    ep: &Endpoint,
+    model: &str,
+    voice: &str,
+    text: &str,
+    instructions: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<Generated, LlmError> {
+    let mut body = json!({ "model": model, "voice": voice, "input": text, "response_format": "mp3" });
+    if let Some(i) = instructions.filter(|i| !i.trim().is_empty()) {
+        body["instructions"] = json!(i.trim());
+    }
+    let body = serde_json::to_vec(&body).map_err(|e| LlmError::Http(e.to_string()))?;
+    let resp = super::send(
+        || request(http, ep, reqwest::Method::POST, "/audio/speech").header("content-type", "application/json").body(body.clone()),
+        cancel,
+        ep.timeout_secs,
+    )
+    .await?;
+    let data = resp.bytes().await.map_err(|e| LlmError::Http(format!("the audio couldn't be read: {e}")))?.to_vec();
+    let media_type =
+        sniff(&data).filter(|t| t.starts_with("audio/")).ok_or_else(|| LlmError::Http("the speech service sent something that isn't audio".into()))?;
+    Ok(Generated { data, media_type: media_type.into(), ..Default::default() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sniffs_media() {
+        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+        assert_eq!(sniff(b"ID3\x04\x00...."), Some("audio/mpeg"));
+        assert_eq!(sniff(b"\xFF\xFB\x90\x00"), Some("audio/mpeg"));
+        assert_eq!(sniff(b"RIFF\0\0\0\0WAVEfmt "), Some("audio/wav"));
+        assert_eq!(sniff(b"<html>"), None);
+    }
 
     #[test]
     fn tool_turns_and_images() {

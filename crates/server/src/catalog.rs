@@ -59,6 +59,17 @@ impl ModelRow {
         })
     }
 
+    /// What a model makes instead of answering in chats: `image` or `audio` (`capabilities.generates`).
+    /// Such models are offered to chat models as tools, never as a chat model themselves.
+    pub fn generates(&self) -> Option<&str> {
+        self.capabilities["generates"].as_str().filter(|g| matches!(*g, "image" | "audio"))
+    }
+
+    /// USD per picture (image models) or per million characters (audio models), besides tokens.
+    pub fn unit_price(&self) -> f64 {
+        self.params["unitPrice"].as_f64().unwrap_or(0.0).max(0.0)
+    }
+
     pub fn param_str(&self, name: &str) -> Option<String> {
         self.params[name].as_str().filter(|s| !s.trim().is_empty()).map(String::from)
     }
@@ -88,12 +99,24 @@ pub async fn for_user(state: &AppState, user: &User, id: Uuid) -> ApiResult<Mode
         .bind(id)
         .fetch_optional(&state.db)
         .await?
+        .filter(|m| m.generates().is_none())
         .ok_or(ApiError::NotFound("model"))
+}
+
+/// The models the user may chat with (not those that make pictures or sound).
+pub async fn chat_models(state: &AppState, user: &User) -> ApiResult<Vec<ModelRow>> {
+    Ok(accessible(state, user).await?.into_iter().filter(|m| m.generates().is_none()).collect())
+}
+
+/// The models that make pictures or sound the user may have chat models use (OpenAI-compatible
+/// providers: the endpoints are theirs).
+pub async fn generators(state: &AppState, user: &User) -> Vec<ModelRow> {
+    accessible(state, user).await.unwrap_or_default().into_iter().filter(|m| m.generates().is_some() && m.kind() == Kind::Openai).collect()
 }
 
 /// By the name the OpenAI-compatible API uses (`model` at the provider, or `provider/model`).
 pub async fn for_user_by_name(state: &AppState, user: &User, name: &str) -> ApiResult<ModelRow> {
-    let all = accessible(state, user).await?;
+    let all = chat_models(state, user).await?;
     if let Ok(id) = name.parse::<Uuid>()
         && let Some(m) = all.iter().find(|m| m.id == id)
     {

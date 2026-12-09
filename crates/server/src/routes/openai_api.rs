@@ -19,7 +19,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::llm::{self, Block, Event, Msg, Role, Stop};
 
 pub async fn models(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
-    let all = crate::catalog::accessible(&state, &user).await?;
+    let all = crate::catalog::chat_models(&state, &user).await?;
     Ok(Json(json!({
         "object": "list",
         "data": all.iter().map(|m| json!({ "id": crate::catalog::api_name(m, &all), "object": "model", "created": 0, "owned_by": m.provider_name, "name": m.display_name })).collect::<Vec<_>>(),

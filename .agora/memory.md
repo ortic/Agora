@@ -64,3 +64,5 @@
   A `curl` that sends a message whose tool call asks for confirmation hangs on the stream: run it with `&`.
 - `crates/mailcp` is vendored from github.com/ortic/rust-mailcp (user's own repo) and keeps upstream's formatting
   (its own rustfmt.toml, `#![allow(clippy::all)]`); changes to it should stay few and be listed in its lib.rs.
+- Image/speech generators check (2026-12-09): /tmp/gen/mock.py <port> (chat tool calls on "picture"/"speak", `/images/generations`,
+  `/audio/speech` as WAV), throwaway pg `agora-gen-pg` on 55449, /tmp/pw/generate.mjs <base> <chat>; ids and cookie jar in /tmp/gen.
