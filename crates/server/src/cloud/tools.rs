@@ -252,6 +252,16 @@ impl Workspace {
         Ok(())
     }
 
+    /// Writes `content` at `path` (relative to the project root); returns the path as written.
+    pub async fn save_bytes(&self, path: &str, content: &[u8]) -> Result<String, String> {
+        let path = rel(path);
+        if path == "." || path.ends_with('/') {
+            return Err("Give the file's path.".into());
+        }
+        self.write_bytes(&path, content).await?;
+        Ok(path)
+    }
+
     async fn write_file(&self, path: &str, content: &str) -> Result<String, String> {
         let path = rel(path);
         if path == "." {

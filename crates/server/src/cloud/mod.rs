@@ -16,6 +16,7 @@
 //! which connects to them again at start-up).
 
 pub mod auto;
+pub mod chat_files;
 pub mod collect;
 pub mod files;
 pub mod iso;
@@ -876,6 +877,11 @@ pub async fn session(
             approval: "auto".into(),
         }));
     }
+    // the chat's files, copied into the project (asked about like write_file)
+    s.tools.extend(chat_files::tools().into_iter().map(|def| {
+        let ask = ask_first && def.name == chat_files::SAVE;
+        SessionTool { remote_name: def.name.clone(), def, feature: "code", connector: None, approval: if ask { "ask" } else { "auto" }.into() }
+    }));
     s.cloud = Some(Arc::new(target));
     Some(s)
 }
@@ -923,6 +929,19 @@ pub async fn call(
     // the ports are Agora's own to map: nothing runs in the environment for them
     if ports::TOOLS.contains(&tool.remote_name.as_str()) {
         return match ports::tool(state, user, target, &tool.remote_name, input).await {
+            Ok(content) => Done { content, is_error: false, status: "ok", media: vec![] },
+            Err(e) => failed("error", &e),
+        };
+    }
+    // the chat's own files: Agora reads them, then (to save one) writes into the environment
+    if chat_files::TOOLS.contains(&tool.remote_name.as_str()) {
+        if tool.remote_name == chat_files::SAVE && !target.workspace.vm.is_ready() {
+            let env = load(state, target.env.id).await.ok().flatten().unwrap_or_else(|| target.env.clone());
+            if let Err(e) = ensure_running(state, &env, &cfg).await {
+                return failed("error", &format!("The cloud environment can't be started: {e}."));
+            }
+        }
+        return match chat_files::tool(state, chat, target, &tool.remote_name, input).await {
             Ok(content) => Done { content, is_error: false, status: "ok", media: vec![] },
             Err(e) => failed("error", &e),
         };

@@ -314,6 +314,10 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
             }
             let mut ended = part("done", &said, None);
             ended["part"]["media"] = kept_media(state, job.assistant_msg, std::slice::from_ref(&media)).await;
+            if let Some(id) = ended["part"]["media"][0]["id"].as_str() {
+                said.push_str(&format!(" It is kept with the chat as file {id}"));
+                said.push_str(if job.desktop.as_ref().is_some_and(|d| d.cloud.is_some()) { "; save_chat_file copies it into the project." } else { "." });
+            }
             if what == "image" {
                 if job.model.cap("vision") {
                     said.push_str(" The picture follows, so you can check it.");

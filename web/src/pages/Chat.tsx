@@ -2004,6 +2004,8 @@ function toolSummary(p: ToolPart, commands?: Map<string, string>): { verb: strin
     case 'list_files': return { verb: 'List', what: str(i.path) || '.', mono: true }
     case 'search_files': return { verb: 'Search', what: str(i.pattern), mono: true }
     case 'list_ports': return { verb: 'Look at the ports', what: '', mono: false }
+    case 'list_chat_files': return { verb: "Look at the chat's files", what: '', mono: false }
+    case 'save_chat_file': return { verb: 'Save a chat file as', what: str(i.path), mono: true }
     case 'set_app_port': return { verb: 'Point the web address at port', what: str(i.port), mono: true }
     case 'add_port': return { verb: 'Make port reachable', what: `${str(i.port)}${i.name ? ` (${str(i.name)})` : ''}`, mono: false }
     case 'browser_navigate': return { verb: 'Open', what: str(i.url), mono: false }
