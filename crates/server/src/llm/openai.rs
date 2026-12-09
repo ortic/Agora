@@ -422,7 +422,9 @@ pub async fn generate_image(
 }
 
 /// Text to sound (`POST {base}/audio/speech`) with a voice and, for models that take them,
-/// instructions on how to speak; as MP3.
+/// instructions on how to speak and the text's language (Qwen3-TTS and other servers that take
+/// `language`; OpenAI refuses it); as MP3.
+#[allow(clippy::too_many_arguments)]
 pub async fn generate_speech(
     http: &reqwest::Client,
     ep: &Endpoint,
@@ -430,11 +432,15 @@ pub async fn generate_speech(
     voice: &str,
     text: &str,
     instructions: Option<&str>,
+    language: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<Generated, LlmError> {
     let mut body = json!({ "model": model, "voice": voice, "input": text, "response_format": "mp3" });
     if let Some(i) = instructions.filter(|i| !i.trim().is_empty()) {
         body["instructions"] = json!(i.trim());
+    }
+    if let Some(l) = language.filter(|l| !l.trim().is_empty()) {
+        body["language"] = json!(l.trim());
     }
     let body = serde_json::to_vec(&body).map_err(|e| LlmError::Http(e.to_string()))?;
     let resp = super::send(

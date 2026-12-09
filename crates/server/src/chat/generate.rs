@@ -38,6 +38,70 @@ fn model_param(models: &[&ModelRow]) -> Option<Value> {
     Some(json!({ "type": "string", "enum": names, "description": format!("The model to use (default: {}). {}", names[0], about.join("; ")) }))
 }
 
+/// A list an administrator set on a model (`params.voices`, `params.languages`): an array, or
+/// names separated by commas.
+fn list(m: &ModelRow, name: &str) -> Vec<String> {
+    let v = &m.params[name];
+    let items: Vec<String> = match v.as_array() {
+        Some(a) => a.iter().filter_map(|x| x.as_str()).map(String::from).collect(),
+        None => v.as_str().unwrap_or_default().split(',').map(String::from).collect(),
+    };
+    items.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// The voice a model speaks with when none is asked for.
+fn default_voice(m: &ModelRow) -> String {
+    m.param_str("voice").or_else(|| list(m, "voices").into_iter().next()).unwrap_or_else(|| DEFAULT_VOICE.into())
+}
+
+/// The `voice` parameter: the voices the administrator listed, else OpenAI's.
+fn voice_param(models: &[&ModelRow]) -> Value {
+    let listed: Vec<(&ModelRow, Vec<String>)> = models.iter().map(|m| (*m, list(m, "voices"))).collect();
+    match listed.as_slice() {
+        [(m, v)] if !v.is_empty() => {
+            json!({ "type": "string", "enum": v, "description": format!("The voice (default: {}). Pick one that speaks the text's language natively when there is one.", default_voice(m)) })
+        }
+        _ => {
+            let each: Vec<String> = listed
+                .iter()
+                .map(|(m, v)| {
+                    if v.is_empty() {
+                        format!(
+                            "{}: as the provider names them (OpenAI: alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse)",
+                            m.display_name
+                        )
+                    } else {
+                        format!("{}: {}", m.display_name, v.join(", "))
+                    }
+                })
+                .collect();
+            json!({ "type": "string", "description": format!("The voice; leave out for the model's default. Voices: {}", each.join("; ")) })
+        }
+    }
+}
+
+/// The `language` parameter, only for models whose administrator listed languages (OpenAI's
+/// speech API takes none and refuses what it doesn't know).
+fn language_param(models: &[&ModelRow]) -> Option<Value> {
+    let mut all: Vec<String> = Vec::new();
+    for m in models {
+        for l in list(m, "languages") {
+            if !all.contains(&l) {
+                all.push(l);
+            }
+        }
+    }
+    if all.is_empty() {
+        return None;
+    }
+    let only: Vec<&str> = models.iter().filter(|m| list(m, "languages").is_empty()).map(|m| m.display_name.as_str()).collect();
+    let mut about = "The language the text is written in, so it is pronounced right; leave out to let the model detect it".to_string();
+    if !only.is_empty() {
+        about.push_str(&format!(" (ignored by {})", only.join(", ")));
+    }
+    Some(json!({ "type": "string", "enum": all, "description": about }))
+}
+
 /// The tools for the models the person may use.
 pub fn tool_defs(models: &[ModelRow]) -> Vec<ToolDef> {
     let mut out = Vec::new();
@@ -64,17 +128,24 @@ pub fn tool_defs(models: &[ModelRow]) -> Vec<ToolDef> {
     if !audio.is_empty() {
         let mut props = json!({
             "text": { "type": "string", "description": format!("What is said, word for word (at most {MAX_SPEECH_CHARS} characters)") },
-            "voice": { "type": "string", "description": "The voice (for OpenAI: alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse); leave out for the model's default" },
+            "voice": voice_param(&audio),
             "instructions": { "type": "string", "description": "How to speak: tone, pace, accent, emotion (only some models follow them)" }
         });
+        if let Some(l) = language_param(&audio) {
+            props["language"] = l;
+        }
         if let Some(p) = model_param(&audio) {
             props["model"] = p;
         }
+        let about = match audio.as_slice() {
+            [m] => m.description.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| format!(" About the model: {d}")).unwrap_or_default(),
+            _ => String::new(),
+        };
         out.push(ToolDef {
             name: GENERATE_AUDIO.into(),
             description: format!(
                 "Turn text into speech with an audio model ({}). The recording is shown to the user in the chat as a player. Use it when \
-                 the user asks for audio, a recording or something read aloud.",
+                 the user asks for audio, a recording or something read aloud. Pick a voice and, where offered, the language that suit the text.{about}",
                 audio.iter().map(|m| m.display_name.as_str()).collect::<Vec<_>>().join(", ")
             ),
             schema: json!({ "type": "object", "properties": props, "required": ["text"], "additionalProperties": false }),
@@ -126,9 +197,16 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
         (p, None, call.input["size"].as_str(), None)
     } else {
         let p = call.input["text"].as_str().unwrap_or_default().trim();
-        let v = call.input["voice"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from).or_else(|| model.param_str("voice"));
-        (p, Some(v.unwrap_or_else(|| DEFAULT_VOICE.into())), None, call.input["instructions"].as_str())
+        let v = call.input["voice"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+        (p, Some(v.unwrap_or_else(|| default_voice(model))), None, call.input["instructions"].as_str())
     };
+    // sent only to models that take a language, and only one they know
+    let languages = if what == "audio" { list(model, "languages") } else { Vec::new() };
+    let language = call.input["language"]
+        .as_str()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !languages.is_empty())
+        .map(|l| languages.iter().find(|k| k.eq_ignore_ascii_case(l)).cloned().unwrap_or_else(|| l.to_string()));
     let limit = if what == "image" { MAX_PROMPT_CHARS } else { MAX_SPEECH_CHARS };
     let problem = if text.is_empty() {
         Some(if what == "image" { "The prompt is empty.".to_string() } else { "The text is empty.".to_string() })
@@ -148,7 +226,17 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
             let r = if what == "image" {
                 llm::openai::generate_image(t.http, &ep, &model.model, text, size, t.cancel).await
             } else {
-                llm::openai::generate_speech(t.http, &ep, &model.model, voice.as_deref().unwrap_or(DEFAULT_VOICE), text, instructions, t.cancel).await
+                llm::openai::generate_speech(
+                    t.http,
+                    &ep,
+                    &model.model,
+                    voice.as_deref().unwrap_or(DEFAULT_VOICE),
+                    text,
+                    instructions,
+                    language.as_deref(),
+                    t.cancel,
+                )
+                .await
             };
             r.map_err(|e| e.to_string())
         }
@@ -196,9 +284,10 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
                 format!("{} made the picture ({} kB); it is shown to the user.", model.display_name, g.data.len().div_ceil(1000))
             } else {
                 format!(
-                    "{} spoke the text with the voice {} ({} kB of {}); the player is shown to the user.",
+                    "{} spoke the text with the voice {}{} ({} kB of {}); the player is shown to the user.",
                     model.display_name,
                     voice.as_deref().unwrap_or(DEFAULT_VOICE),
+                    language.as_deref().map(|l| format!(" in {l}")).unwrap_or_default(),
                     g.data.len().div_ceil(1000),
                     g.media_type
                 )
@@ -301,5 +390,28 @@ mod tests {
         assert!(note(&[model("tts", Some("audio"))]).contains("generate_audio"));
         assert_eq!(model("x", Some("video")).generates(), None);
         assert_eq!(model("x", Some("image")).unit_price(), 0.04);
+    }
+
+    #[test]
+    fn voices_and_languages() {
+        let plain = tool_defs(&[model("tts-1", Some("audio"))]);
+        assert!(plain[0].schema["properties"].get("language").is_none());
+        assert!(plain[0].schema["properties"]["voice"]["description"].as_str().unwrap().contains("alloy"));
+        assert_eq!(default_voice(&model("tts-1", Some("audio"))), "alloy");
+
+        let mut q = model("qwen3-tts", Some("audio"));
+        q.params = json!({ "voices": "Aiden, Ryan ,Vivian", "languages": ["Auto", "German", "English"] });
+        assert_eq!(default_voice(&q), "Aiden");
+        let d = tool_defs(&[q.clone()]);
+        let p = &d[0].schema["properties"];
+        assert_eq!(p["voice"]["enum"], json!(["Aiden", "Ryan", "Vivian"]));
+        assert_eq!(p["language"]["enum"], json!(["Auto", "German", "English"]));
+        q.params["voice"] = json!("Ryan");
+        assert_eq!(default_voice(&q), "Ryan");
+
+        let both = tool_defs(&[q, model("tts-1", Some("audio"))]);
+        let p = &both[0].schema["properties"];
+        assert!(p["voice"].get("enum").is_none());
+        assert!(p["language"]["description"].as_str().unwrap().contains("ignored by TTS-1"));
     }
 }

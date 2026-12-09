@@ -33,7 +33,7 @@ interface AdminModel {
   /** generates: makes pictures or speech for chat models instead of answering in chats */
   capabilities: { vision?: boolean; tools?: boolean; reasoning?: boolean; generates?: 'image' | 'audio' }
   /** unitPrice: USD per picture, or per million characters spoken */
-  params: { effort?: string; systemPrompt?: string; temperature?: number; unitPrice?: number; voice?: string }
+  params: { effort?: string; systemPrompt?: string; temperature?: number; unitPrice?: number; voice?: string; voices?: string[]; languages?: string[] }
   access: 'all' | 'groups'
   position: number
   providerKind: string
@@ -330,6 +330,8 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
     generates: model?.capabilities.generates ?? '',
     unitPrice: model?.params.unitPrice != null ? String(model.params.unitPrice) : '',
     voice: model?.params.voice ?? '',
+    voices: (model?.params.voices ?? []).join(', '),
+    languages: (model?.params.languages ?? []).join(', '),
     effort: model?.params.effort ?? '',
     systemPrompt: model?.params.systemPrompt ?? '',
     temperature: model?.params.temperature != null ? String(model.params.temperature) : '',
@@ -347,6 +349,12 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
       params.temperature = n(f.temperature) ?? undefined
       params.unitPrice = f.generates ? n(f.unitPrice) ?? undefined : undefined
       params.voice = f.generates === 'audio' ? f.voice.trim() || undefined : undefined
+      const names = (t: string) => {
+        const l = t.split(',').map((x) => x.trim()).filter(Boolean)
+        return f.generates === 'audio' && l.length ? l : undefined
+      }
+      params.voices = names(f.voices)
+      params.languages = names(f.languages)
       const body = {
         providerId,
         model: f.model,
@@ -423,9 +431,23 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
           {f.generates === 'audio' && (
             <label className="field">
               <span>Default voice</span>
-              <input className="input mono" value={f.voice} onChange={text('voice')} placeholder="alloy" />
+              <input className="input mono" value={f.voice} onChange={text('voice')} placeholder={f.voices.split(',')[0].trim() || 'alloy'} />
             </label>
           )}
+        </div>
+      )}
+      {f.generates === 'audio' && (
+        <div className="two-col">
+          <label className="field">
+            <span>Voices</span>
+            <input className="input mono" value={f.voices} onChange={text('voices')} placeholder="alloy, coral, nova" />
+            <span className="hint">As the service names them, separated by commas: offered to the chat model to choose from. Empty: any name, OpenAI's are suggested. Say in the description which language each speaks natively.</span>
+          </label>
+          <label className="field">
+            <span>Languages</span>
+            <input className="input mono" value={f.languages} onChange={text('languages')} placeholder="Auto, German, English" />
+            <span className="hint">For services that take a <code>language</code> (Qwen3-TTS): the chat model names the text's language. Leave empty for OpenAI, which refuses it.</span>
+          </label>
         </div>
       )}
       <h3>Prices (USD per million tokens{f.generates ? ', for models that count them' : ''})</h3>
