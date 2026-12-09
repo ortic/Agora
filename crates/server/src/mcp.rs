@@ -32,8 +32,17 @@ use crate::llm::{Media, ToolDef};
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Starting a server and listing its tools.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-/// One tool call.
-pub const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// One tool call, in seconds (`AGORA_MCP_CALL_TIMEOUT_SECS`, set at start).
+static CALL_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(900);
+
+/// How long one tool call may take.
+pub fn call_timeout() -> Duration {
+    Duration::from_secs(CALL_TIMEOUT_SECS.load(Ordering::Relaxed))
+}
+
+pub fn set_call_timeout(secs: u64) {
+    CALL_TIMEOUT_SECS.store(secs.clamp(10, 86_400), Ordering::Relaxed);
+}
 /// How long a person has to confirm a call.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// The most a tool result may be when it goes to the model.
@@ -207,7 +216,7 @@ impl Conn {
                 }
                 let http = reqwest::Client::builder()
                     .connect_timeout(Duration::from_secs(10))
-                    .timeout(CALL_TIMEOUT + Duration::from_secs(30))
+                    .timeout(call_timeout() + Duration::from_secs(30))
                     .build()
                     .map_err(|e| e.to_string())?;
                 let mut headers: Vec<(String, String)> = def.secrets.headers.clone().into_iter().collect();
@@ -392,7 +401,7 @@ impl Conn {
     /// Calls one of the server's tools.
     pub async fn call(&self, tool: &str, input: &Value, cancel: &CancellationToken) -> Output {
         let args = if input.is_object() { input.clone() } else { json!({}) };
-        match self.request("tools/call", json!({ "name": tool, "arguments": args }), CALL_TIMEOUT, cancel).await {
+        match self.request("tools/call", json!({ "name": tool, "arguments": args }), call_timeout(), cancel).await {
             Ok(result) => {
                 let mut text = String::new();
                 let mut media = Vec::new();

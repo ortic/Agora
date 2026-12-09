@@ -312,7 +312,7 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let subagents = desktop.is_some_and(|d| d.policy.general.subagents);
     let tool_secs = desktop.map_or(600, |d| d.policy.general.tool_timeout_secs.clamp(10, 86_400));
     // a call of an MCP server may wait for the person's confirmation, then run
-    let tool_secs = if mcp.is_empty() { tool_secs } else { tool_secs.max((crate::mcp::APPROVAL_TIMEOUT + crate::mcp::CALL_TIMEOUT).as_secs()) };
+    let tool_secs = if mcp.is_empty() { tool_secs } else { tool_secs.max((crate::mcp::APPROVAL_TIMEOUT + crate::mcp::call_timeout()).as_secs()) };
     let system = system_prompt(&job, engine, &sources, &mcp) + &super::generate::note(&generators) + &tools_note(&tools, subagents);
     let code_tools = tools.iter().any(|t| t.name == "run_command");
 

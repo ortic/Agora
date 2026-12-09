@@ -51,6 +51,7 @@ impl AppState {
         sqlx::query("INSERT INTO settings (id) VALUES (true) ON CONFLICT DO NOTHING").execute(&db).await?;
         let providers = crate::sso::load(&config)?;
         let secrets = crate::crypto::Secrets::new(&config.secret_key);
+        crate::mcp::set_call_timeout(config.mcp_call_timeout_secs);
         Ok(AppState {
             inner: Arc::new(Inner {
                 db,

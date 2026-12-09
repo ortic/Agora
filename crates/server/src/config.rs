@@ -68,6 +68,10 @@ pub struct Config {
     #[arg(long, env = "AGORA_GENERATE_TIMEOUT_SECS", default_value_t = 900)]
     pub generate_timeout_secs: u64,
 
+    /// Seconds one tool call of an MCP server (a connector) may take.
+    #[arg(long, env = "AGORA_MCP_CALL_TIMEOUT_SECS", default_value_t = 900)]
+    pub mcp_call_timeout_secs: u64,
+
     /// The Claude Code program, for models that answer through it (`claude -p`).
     #[arg(long, env = "AGORA_CLAUDE_BIN", default_value = "claude")]
     pub claude_bin: String,
