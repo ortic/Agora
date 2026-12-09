@@ -253,8 +253,15 @@ pub enum LlmError {
     Timeout(u64),
 }
 
+/// Seconds to wait for a connection to a model service.
+const CONNECT_TIMEOUT_SECS: u64 = 15;
+
 pub fn client(timeout_secs: u64) -> reqwest::Client {
-    reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(timeout_secs.max(10))).build().expect("http client")
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .read_timeout(Duration::from_secs(timeout_secs.max(10)))
+        .build()
+        .expect("http client")
 }
 
 /// Streams one model call. `on_event` sees text, reasoning and tool activity as it arrives.
@@ -311,12 +318,16 @@ pub(crate) async fn send(build: impl Fn() -> reqwest::RequestBuilder, cancel: &C
         };
         let r = match res {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => return Err(LlmError::Timeout(timeout_secs)),
+            // a connection that isn't made (also within the 15 s connect timeout) is tried again
             Err(e) if attempt < ATTEMPTS && e.is_connect() => {
                 tracing::warn!("model request failed ({e}), retrying");
                 tokio::time::sleep(Duration::from_millis(800 * attempt)).await;
                 continue;
             }
+            Err(e) if e.is_connect() && e.is_timeout() => {
+                return Err(LlmError::Http(format!("the model service can't be reached: no connection within {CONNECT_TIMEOUT_SECS} seconds")));
+            }
+            Err(e) if e.is_timeout() => return Err(LlmError::Timeout(timeout_secs)),
             Err(e) => return Err(LlmError::Http(format!("the model service can't be reached: {}", error_chain(&e)))),
         };
         let status = r.status().as_u16();

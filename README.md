@@ -310,6 +310,7 @@ sources) is set in the admin UI. The server itself takes flags or environment va
 | `AGORA_DISABLE_PASSWORD_LOGIN` | `false` | SSO only (LDAP still works) |
 | `AGORA_FETCH_ALLOW_PRIVATE` | `false` | let models open private network addresses |
 | `AGORA_MODEL_TIMEOUT_SECS` | `300` | wait for a model's first byte / between chunks |
+| `AGORA_GENERATE_TIMEOUT_SECS` | `900` | wait for a picture or speech from a model offered as `generate_image` / `generate_audio` |
 | `AGORA_STATIC_DIR` | `./web/dist` | the web app's files, when there is a build (otherwise the copy in the binary) |
 | `AGORA_LOG_FORMAT` | `text` | `json` for log collectors |
 

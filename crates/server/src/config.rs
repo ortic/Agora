@@ -63,6 +63,11 @@ pub struct Config {
     #[arg(long, env = "AGORA_MODEL_TIMEOUT_SECS", default_value_t = 300)]
     pub model_timeout_secs: u64,
 
+    /// Seconds a model that makes pictures or speech (`generate_image`, `generate_audio`) may take
+    /// to answer: they answer all at once, often from a GPU in your own network.
+    #[arg(long, env = "AGORA_GENERATE_TIMEOUT_SECS", default_value_t = 900)]
+    pub generate_timeout_secs: u64,
+
     /// The Claude Code program, for models that answer through it (`claude -p`).
     #[arg(long, env = "AGORA_CLAUDE_BIN", default_value = "claude")]
     pub claude_bin: String,

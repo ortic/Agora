@@ -80,26 +80,40 @@ fn voice_param(models: &[&ModelRow]) -> Value {
     }
 }
 
-/// The `language` parameter, only for models whose administrator listed languages (OpenAI's
-/// speech API takes none and refuses what it doesn't know).
+/// Whether a model takes a `language` (`params.takesLanguage`, or a list of them): OpenAI's
+/// speech API takes none and refuses what it doesn't know.
+fn takes_language(m: &ModelRow) -> bool {
+    m.params["takesLanguage"].as_bool().unwrap_or(false) || !list(m, "languages").is_empty()
+}
+
+/// The `language` parameter, for models that take one: a choice when every such model lists its
+/// languages, else any name.
 fn language_param(models: &[&ModelRow]) -> Option<Value> {
+    let taking: Vec<&ModelRow> = models.iter().copied().filter(|m| takes_language(m)).collect();
+    if taking.is_empty() {
+        return None;
+    }
     let mut all: Vec<String> = Vec::new();
-    for m in models {
+    for m in &taking {
         for l in list(m, "languages") {
             if !all.contains(&l) {
                 all.push(l);
             }
         }
     }
-    if all.is_empty() {
-        return None;
-    }
-    let only: Vec<&str> = models.iter().filter(|m| list(m, "languages").is_empty()).map(|m| m.display_name.as_str()).collect();
+    let open = taking.iter().any(|m| list(m, "languages").is_empty());
     let mut about = "The language the text is written in, so it is pronounced right; leave out to let the model detect it".to_string();
-    if !only.is_empty() {
-        about.push_str(&format!(" (ignored by {})", only.join(", ")));
+    if open {
+        about.push_str(". Give its English name, such as German, English or French");
+        if !all.is_empty() {
+            about.push_str(&format!(" (known: {})", all.join(", ")));
+        }
     }
-    Some(json!({ "type": "string", "enum": all, "description": about }))
+    let ignoring: Vec<&str> = models.iter().filter(|m| !takes_language(m)).map(|m| m.display_name.as_str()).collect();
+    if !ignoring.is_empty() {
+        about.push_str(&format!(" (ignored by {})", ignoring.join(", ")));
+    }
+    Some(if open { json!({ "type": "string", "description": about }) } else { json!({ "type": "string", "enum": all, "description": about }) })
 }
 
 /// The tools for the models the person may use.
@@ -205,7 +219,7 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
     let language = call.input["language"]
         .as_str()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !languages.is_empty())
+        .filter(|l| !l.is_empty() && what == "audio" && takes_language(model))
         .map(|l| languages.iter().find(|k| k.eq_ignore_ascii_case(l)).cloned().unwrap_or_else(|| l.to_string()));
     let limit = if what == "image" { MAX_PROMPT_CHARS } else { MAX_SPEECH_CHARS };
     let problem = if text.is_empty() {
@@ -222,9 +236,12 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
     hub.publish(part("running", "", None));
     let res = match crate::catalog::endpoint(state, model.provider_id).await {
         Err(e) => Err(format!("the model's provider isn't usable: {e}")),
-        Ok(ep) => {
+        Ok(mut ep) => {
+            // longer than for chat models: the answer comes all at once
+            ep.timeout_secs = state.config.generate_timeout_secs.max(10);
+            let http = llm::client(ep.timeout_secs);
             let r = if what == "image" {
-                llm::openai::generate_image(t.http, &ep, &model.model, text, size, t.cancel).await
+                llm::openai::generate_image(&http, &ep, &model.model, text, size, t.cancel).await
             } else {
                 llm::openai::generate_speech(
                     t.http,
@@ -413,5 +430,12 @@ mod tests {
         let p = &both[0].schema["properties"];
         assert!(p["voice"].get("enum").is_none());
         assert!(p["language"]["description"].as_str().unwrap().contains("ignored by TTS-1"));
+
+        let mut open = model("qwen3-tts", Some("audio"));
+        open.params = json!({ "takesLanguage": true });
+        let d = tool_defs(&[open]);
+        let l = &d[0].schema["properties"]["language"];
+        assert!(l.get("enum").is_none());
+        assert!(l["description"].as_str().unwrap().contains("German"));
     }
 }

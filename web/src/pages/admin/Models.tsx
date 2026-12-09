@@ -33,7 +33,7 @@ interface AdminModel {
   /** generates: makes pictures or speech for chat models instead of answering in chats */
   capabilities: { vision?: boolean; tools?: boolean; reasoning?: boolean; generates?: 'image' | 'audio' }
   /** unitPrice: USD per picture, or per million characters spoken */
-  params: { effort?: string; systemPrompt?: string; temperature?: number; unitPrice?: number; voice?: string; voices?: string[]; languages?: string[] }
+  params: { effort?: string; systemPrompt?: string; temperature?: number; unitPrice?: number; voice?: string; voices?: string[]; languages?: string[]; takesLanguage?: boolean }
   access: 'all' | 'groups'
   position: number
   providerKind: string
@@ -332,6 +332,7 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
     voice: model?.params.voice ?? '',
     voices: (model?.params.voices ?? []).join(', '),
     languages: (model?.params.languages ?? []).join(', '),
+    takesLanguage: model?.params.takesLanguage ?? false,
     effort: model?.params.effort ?? '',
     systemPrompt: model?.params.systemPrompt ?? '',
     temperature: model?.params.temperature != null ? String(model.params.temperature) : '',
@@ -355,6 +356,7 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
       }
       params.voices = names(f.voices)
       params.languages = names(f.languages)
+      params.takesLanguage = f.generates === 'audio' && f.takesLanguage ? true : undefined
       const body = {
         providerId,
         model: f.model,
@@ -446,7 +448,11 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
           <label className="field">
             <span>Languages</span>
             <input className="input mono" value={f.languages} onChange={text('languages')} placeholder="Auto, German, English" />
-            <span className="hint">For services that take a <code>language</code> (Qwen3-TTS): the chat model names the text's language. Leave empty for OpenAI, which refuses it.</span>
+            <span className="hint">Optional: the names the service knows, offered to the chat model to choose from. Leave empty for OpenAI, which refuses a <code>language</code>.</span>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={f.takesLanguage || f.languages.trim() !== ''} disabled={f.languages.trim() !== ''} onChange={(e) => setF({ ...f, takesLanguage: e.target.checked })} />
+            Takes a language (Qwen3-TTS): the chat model names the text's language, from the list above or freely when it is empty
           </label>
         </div>
       )}
