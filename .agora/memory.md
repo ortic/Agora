@@ -62,7 +62,7 @@
   -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=me:secret@example.com,bob:secret@example.org -Dgreenmail.users.login=email' -p 127.0.0.1:3025:3025
   -p 127.0.0.1:3143:3143 greenmail/standalone:2.1.3` (security `plain`, only with `AGORA_FETCH_ALLOW_PRIVATE=true`), /tmp/pw/connectors.mjs.
   A `curl` that sends a message whose tool call asks for confirmation hangs on the stream: run it with `&`.
+- File-changes panel check (2026-12-09): /tmp/pw/changes.mjs <base> (fakes GET /api/chats/c1 with write/edit tool
+  parts; needs only a fresh DB set up with t@example.com).
 - `crates/mailcp` is vendored from github.com/ortic/rust-mailcp (user's own repo) and keeps upstream's formatting
   (its own rustfmt.toml, `#![allow(clippy::all)]`); changes to it should stay few and be listed in its lib.rs.
-- Image/speech generators check (2026-12-09): /tmp/gen/mock.py <port> (chat tool calls on "picture"/"speak", `/images/generations`,
-  `/audio/speech` as WAV), throwaway pg `agora-gen-pg` on 55449, /tmp/pw/generate.mjs <base> <chat>; ids and cookie jar in /tmp/gen.

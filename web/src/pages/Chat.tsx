@@ -33,12 +33,13 @@ import {
   TriangleAlert,
   Wrench,
   AudioLines,
-  Image as ImageIcon,
+  FileDiff,
 } from 'lucide-react'
 import { cachedChat, cachedChatNow, keepChat } from '../chatCache'
 import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ChatData, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo, type ScheduleInfo } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { CloudMenu } from '../components/CloudMenu'
+import { ChangesPanel, fileChanges } from '../components/ChangesPanel'
 import { conversationTurn, dictationProblem, endConversation, getSpeechPrefs, holdConversation, inConversation, QUIET_MS, read, startConversation, stopReading, turn, useConversation, useDictation, useReading, type SpeechMode } from '../speech'
 
 
@@ -617,6 +618,13 @@ export function ChatPage({ me }: { me: Me }) {
     }
     return out
   }, [messages, leafId])
+  // the files written or edited on the shown branch, for the side panel (opened or not as last time)
+  const changedFiles = useMemo(() => fileChanges(path), [path])
+  const [changesOpen, setChangesOpen] = useState(() => localStorage.getItem('agora.changesPanel') === '1')
+  const toggleChanges = (open: boolean) => {
+    setChangesOpen(open)
+    localStorage.setItem('agora.changesPanel', open ? '1' : '0')
+  }
 
   const children = useMemo(() => {
     const map: Record<string, Message[]> = {}
@@ -1097,6 +1105,18 @@ export function ChatPage({ me }: { me: Me }) {
           setModelId(m.id)
           if (id) api.patch(`/chats/${id}`, { modelId: m.id }).catch(() => {})
         }} />
+        {changedFiles.size > 0 && (
+          <button
+            className={`icon-btn changes-btn${changesOpen ? ' on' : ''}`}
+            title={changesOpen ? 'Hide the file changes' : 'Show the file changes of this chat'}
+            aria-label="File changes"
+            aria-pressed={changesOpen}
+            onClick={() => toggleChanges(!changesOpen)}
+          >
+            <FileDiff size={16} />
+            {changedFiles.size}
+          </button>
+        )}
         {me.allowUserSystemPrompt && (
           <button className={`icon-btn`} title="Chat instructions" aria-label="Chat instructions" onClick={() => setShowSettings(true)}>
             <SlidersHorizontal size={17} />
@@ -1242,6 +1262,7 @@ export function ChatPage({ me }: { me: Me }) {
           </div>
         </>
       )}
+      {changesOpen && changedFiles.size > 0 && <ChangesPanel files={changedFiles} onClose={() => toggleChanges(false)} />}
       {showSettings && (
         <ChatSettings
           initial={systemPrompt}
@@ -1954,7 +1975,6 @@ export function backgroundCommands(parts: Part[]): Map<string, string> {
 function toolSummary(p: ToolPart, commands?: Map<string, string>): { verb: string; what: string; mono: boolean } {
   const i = p.input ?? {}
   const cmd = () => commands?.get(str(i.id)) || str(i.id)
-  if (p.feature === 'generate') return { verb: p.tool === 'generate_audio' ? `Speech by ${p.connector}:` : `Picture by ${p.connector}:`, what: str(i.prompt) || str(i.text), mono: false }
   switch (p.feature === 'connector' || p.feature === 'mcp' ? '' : p.tool) {
     case 'run_command': return { verb: 'Run', what: str(i.command), mono: true }
     case 'command_output': return { verb: 'Follow', what: cmd(), mono: true }
@@ -2004,10 +2024,10 @@ function Decide({ id }: { id: string }) {
 
 /** A tool call (on the person's computer through Agora Desktop, or of an MCP server): what it did, and its output when opened. */
 export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<string, string> }) {
-  const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : p.feature === 'generate' ? (p.tool === 'generate_audio' ? AudioLines : ImageIcon) : Plug
+  const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : Plug
   const s = toolSummary(p, commands)
   const i = p.input ?? {}
-  const builtin = p.feature !== 'connector' && p.feature !== 'mcp' && p.feature !== 'generate'
+  const builtin = p.feature !== 'connector' && p.feature !== 'mcp'
   const failed = p.status !== 'running' && p.status !== 'done'
   const asking = p.status === 'asking'
   const call = (
@@ -2048,18 +2068,16 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
         )}
         {p.error && <div className="error-text" style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{p.error}</div>}
         {p.output && <pre className="out">{p.output}</pre>}
-        {p.feature !== 'generate' &&
-          p.media?.map((f, i) => (
-            <div key={i} className="faint" style={{ fontSize: 13 }}>
-              Shown to the model: {f.name}
-            </div>
-          ))}
+        {p.media?.map((f, i) => (
+          <div key={i} className="faint" style={{ fontSize: 13 }}>
+            Shown to the model: {f.name}
+          </div>
+        ))}
       </div>
     </details>
   )
   const shown = p.media?.filter((f) => f.id && f.mediaType.startsWith('image/')) ?? []
-  const sounds = p.media?.filter((f) => f.id && f.mediaType.startsWith('audio/')) ?? []
-  if (shown.length === 0 && sounds.length === 0) return call
+  if (shown.length === 0) return call
   return (
     <>
       {call}
@@ -2068,12 +2086,6 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
           <a key={f.id} href={`/api/attachments/${f.id}`} target="_blank" rel="noreferrer" title={f.name}>
             <img src={`/api/attachments/${f.id}`} alt={f.name} loading="lazy" />
           </a>
-        ))}
-        {sounds.map((f) => (
-          <div key={f.id} className="tool-audio">
-            <audio controls preload="metadata" src={`/api/attachments/${f.id}`} />
-            <a href={`/api/attachments/${f.id}`} download={f.name} className="faint">Download</a>
-          </div>
         ))}
       </div>
     </>
