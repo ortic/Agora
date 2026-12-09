@@ -57,6 +57,14 @@
   Bearer at-N, /tok/mcp X-Api-Key pat-good), flow.sh then chat.sh (mock tool-calling model llm.py);
   server on 8797, throwaway pg `agora-mcpauth-pg` on 55445. /tmp/mcpauth/models.sh checks MCP servers
   limited to models (server 8798, pg on 55446; the mock model's `[]` tool lists are title requests). The MCP catalogue is web/src/pages/admin/mcpCatalogue.ts.
+- Android app (2026-12-06): developed in `android/` on branch `android-client` (worktree `.worktrees/android`,
+  excluded via .git/info/exclude); published to git@github.com:ortic/AgoraAndroid.git master with
+  `git subtree split --prefix=android -b agora-android-split` + push (fast-forwards, no force). Build:
+  `cd android && ./gradlew assembleDebug testDebugUnitTest` (SDK in ~/Android/Sdk, JDK 17). Emulator AVD
+  `agora-test` (KVM works; `-no-window -gpu swiftshader_indirect`), host server is http://10.0.2.2:PORT;
+  drive it with adb + `uiautomator dump` (script /tmp/andr/tap.sh). Root .gitignore must stay `/data/`
+  (plain `data/` silently dropped the app's `data` package). `pkill -f`/`pgrep -f PATTERN` in a command
+  line match its own shell: kill by PID from a script.
 - Personal connectors check (2026-12-08): /tmp/conn (llm.py mock on 18820 calling `mail_find`/`mail_compose`
   on "check my mail"/"send a mail", setup.sh), GreenMail `docker run -d --rm --name agora-conn-greenmail -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all
   -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=me:secret@example.com,bob:secret@example.org -Dgreenmail.users.login=email' -p 127.0.0.1:3025:3025

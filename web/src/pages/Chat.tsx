@@ -626,6 +626,8 @@ export function ChatPage({ me }: { me: Me }) {
     setChangesOpen(open)
     localStorage.setItem('agora.changesPanel', open ? '1' : '0')
   }
+  // a new chat shows its project choice in the middle of the page (where there are projects to choose)
+  const projectHero = !id && path.length === 0 && (projects.data?.length ?? 0) > 0
 
   const children = useMemo(() => {
     const map: Record<string, Message[]> = {}
@@ -1099,7 +1101,8 @@ export function ChatPage({ me }: { me: Me }) {
   return (
     <>
       <header className="chat-header">
-        <ProjectMenu projects={projects.data ?? []} current={projectId} currentName={projectName} onPick={pickProject} />
+        {/* a new chat picks its project in the middle of the page (below) */}
+        {!projectHero && <ProjectMenu projects={projects.data ?? []} current={projectId} currentName={projectName} onPick={pickProject} />}
         <div className="grow chat-title" title={title}>{id ? title : ''}</div>
         <CloudMenu projectId={projectId} wanted={[cloudEnv, project?.myEnvId, project?.envId]} onChoose={chooseEnv} />
         <ModelPicker models={modelList} value={model} align="right" onChange={(m) => {
@@ -1127,8 +1130,21 @@ export function ChatPage({ me }: { me: Me }) {
       {path.length === 0 && !id ? (
         <div className="empty-state">
           <div className="inner">
-            <h1 style={projectName ? { marginBottom: 6 } : undefined}>How can I help, {me.user!.name.split(' ')[0]}?</h1>
-            {projectName && <p className="muted" style={{ margin: '0 0 18px' }}>A new chat in the project <Link to={`/projects/${projectId}`}>{projectName}</Link>, with its instructions and files.</p>}
+            <h1 style={projectHero || projectName ? { marginBottom: 12 } : undefined}>How can I help, {me.user!.name.split(' ')[0]}?</h1>
+            {projectHero ? (
+              <div className="project-hero">
+                <ProjectMenu projects={projects.data ?? []} current={projectId} currentName={projectName} onPick={pickProject} hero />
+                <p className="muted">
+                  {projectName ? (
+                    <>Its <Link to={`/projects/${projectId}`}>instructions and files</Link> go with every answer.</>
+                  ) : (
+                    'A project gives the chat its instructions, files and repository.'
+                  )}
+                </p>
+              </div>
+            ) : (
+              projectName && <p className="muted" style={{ margin: '0 0 18px' }}>A new chat in the project <Link to={`/projects/${projectId}`}>{projectName}</Link>, with its instructions and files.</p>
+            )}
             <Composer
               me={me}
               model={model}
@@ -2214,7 +2230,7 @@ function PartView({ p, live, commands }: { p: Part; live: boolean; commands?: Ma
 }
 
 /** The chat's project: a click lists the projects to move the chat to; each has a way to its page. */
-function ProjectMenu({ projects, current, currentName, onPick }: { projects: ProjectSummary[]; current: string | null; currentName: string | null | undefined; onPick: (id: string | null) => void }) {
+function ProjectMenu({ projects, current, currentName, onPick, hero }: { projects: ProjectSummary[]; current: string | null; currentName: string | null | undefined; onPick: (id: string | null) => void; hero?: boolean }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -2234,15 +2250,17 @@ function ProjectMenu({ projects, current, currentName, onPick }: { projects: Pro
   }
   const named = !!current && !!currentName
   return (
-    <div className="model-picker project-menu" ref={ref}>
+    <div className={`model-picker project-menu${hero ? ' hero' : ''}`} ref={ref}>
       <button
-        className={`btn ghost project-pick${named ? ' on' : ''}`}
+        className={`btn ${hero ? '' : 'ghost '}project-pick${named ? ' on' : ''}`}
         onClick={() => setOpen(!open)}
         aria-haspopup="listbox"
         aria-expanded={open}
         title="The project of this chat: its instructions and files go with every answer"
       >
-        <FolderKanban size={15} /> <span className="project-name">{named ? currentName : 'No project'}</span> <ChevronDown size={15} />
+        <FolderKanban size={hero ? 17 : 15} />{' '}
+        <span className="project-name">{named ? (hero ? <>Project: <b>{currentName}</b></> : currentName) : hero ? 'No project: choose one' : 'No project'}</span>{' '}
+        <ChevronDown size={15} />
       </button>
       {open && (
         <div className="menu" role="listbox">
@@ -2253,7 +2271,7 @@ function ProjectMenu({ projects, current, currentName, onPick }: { projects: Pro
           </div>
           {projects.map((p) => (
             <div key={p.id} className={`menu-item project-item${p.id === current ? ' selected' : ''}`}>
-              <button role="option" aria-selected={p.id === current} className="grow" onClick={() => pick(p.id)} title="Move this chat to the project">
+              <button role="option" aria-selected={p.id === current} className="grow" onClick={() => pick(p.id)} title={hero ? 'Start the chat in the project' : 'Move this chat to the project'}>
                 <span className="check">{p.id === current && <Check size={14} />}</span>
                 <span className="grow" style={{ minWidth: 0 }}>
                   <span style={{ fontWeight: 600 }}>{p.name}</span>

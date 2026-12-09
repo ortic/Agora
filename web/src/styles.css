@@ -227,6 +227,13 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
   background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 6px;
 }
 .menu.right { left: auto; right: 0; }
+.project-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 18px; }
+.project-hero p { margin: 0; font-size: 13px; }
+.project-menu.hero { max-width: 100%; }
+.project-pick.hero, .project-menu.hero > .btn { height: 40px; padding: 0 14px; font-size: 15px; font-weight: 500; border-radius: 10px; }
+.project-menu.hero > .btn:not(.on) { border-style: dashed; color: var(--text-soft); }
+.project-menu.hero > .btn.on { border-color: var(--accent); background: var(--accent-soft, transparent); }
+.project-menu.hero .menu { left: 50%; transform: translateX(-50%); text-align: left; width: min(360px, calc(100vw - 24px)); }
 .menu-item {
   display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; border: 0;
   background: none; cursor: pointer;

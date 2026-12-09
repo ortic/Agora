@@ -699,6 +699,18 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   used while an answer is written); chats never opened still load in full (paging or `since` on
   `GET /api/chats/{id}` would be the next step).
 
+## 2026-12-08: project choice in the middle of a new chat
+
+- What: like the Android app, a new chat shows its project choice below "How can I help" (a larger
+  button "Project: X" / "No project: choose one", dashed while none is chosen) with a line on what a
+  project brings; the header's project menu is hidden while it is shown (it returns once the chat
+  has messages, for moving it). Shown only when the person has projects. `ProjectMenu` got a `hero`
+  variant (menu centred below the button) in web/src/pages/Chat.tsx, styles `.project-hero`.
+- Verified: web build passes; throwaway server 8799 with two projects, Chromium at 1400x880 and
+  390x800 (/tmp/pw/hero.mjs): menu opens centred, picking sets `?project=`, button and hint update,
+  no header picker on the new-chat page.
+- Not covered: sending a first message with a mock model (the project id path is unchanged).
+
 ## 2026-12-08: connectors of one's own (mailbox, mail and HTTP listeners)
 
 - What: *Connectors* in the sidebar above Projects (`/connectors`, web/src/pages/Connectors.tsx).
@@ -760,6 +772,7 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   0.04 per picture and 15/M chars recorded, player plays a WAV in headless Chromium.
 - Not done: Gemini/OpenRouter image output through chat completions (`modalities`), music or sound
   effects APIs, image editing (an input image), streaming audio.
+
 
 ## 2026-12-09 — File changes side panel in the chat
 
