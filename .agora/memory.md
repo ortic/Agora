@@ -77,3 +77,6 @@
 - Image/speech generators check (2026-12-09; scripts deleted after): a mock OpenAI-compatible server answering chat with
   tool calls plus `/images/generations` (b64 PNG) and `/audio/speech` (a real WAV: a fake MP3 header doesn't play in Chromium).
 - Cleanup: `target/debug/incremental` grows ~6 GB; deleting all but the newest dir per crate is safe (next build ~6 s).
+- CI's `docker` job builds with the Dockerfile's pinned `rust:` image, not stable: a dependency needing a newer rustc
+  (mail-parser 1.x needs 1.98) breaks only that job. Check locally with `docker buildx build --load -t agora:ci-check .`
+  (docker-buildx installed 2026-12-09; plain `docker build` fails on `--mount`).

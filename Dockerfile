@@ -8,7 +8,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---- backend ----
-FROM rust:1.96-bookworm AS server
+FROM rust:1.100-bookworm AS server
 # SAML 2.0 (`--build-arg FEATURES=saml`) links libxmlsec1 for XML signatures
 ARG FEATURES=""
 RUN if [ -n "$FEATURES" ]; then apt-get update && apt-get install -y --no-install-recommends libxml2-dev libxmlsec1-dev libclang-dev clang pkg-config && rm -rf /var/lib/apt/lists/*; fi
