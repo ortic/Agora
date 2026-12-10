@@ -612,6 +612,11 @@ table.guide-table td { width: 26%; line-height: 1.45; }
 .connector-url { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .connector-curl { font-size: 12.5px; background: var(--bg-hover); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 0; min-width: 0; }
 .connector-server { display: flex; gap: 12px; }
+.connector-rules { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.connector-rule { display: grid; grid-template-columns: 1.6fr 1fr 1.2fr 1fr auto; gap: 8px; align-items: center; border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+.connector-rule .input { min-width: 0; }
+.connector-rule-tools { display: flex; gap: 2px; }
+@media (max-width: 760px) { .connector-rule { grid-template-columns: 1fr 1fr; } .connector-rule-tools { grid-column: span 2; justify-content: flex-end; } }
 @media (max-width: 640px) { .connector-server { flex-wrap: wrap; } .connector-card > .row { flex-wrap: wrap !important; } }
 
 /* ---- the chat's file changes, in a panel at the right (over the chat on narrow screens) ---- */

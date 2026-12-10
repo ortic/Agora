@@ -167,6 +167,9 @@ pub struct Job {
     pub cloud_unavailable: bool,
     /// `compact`: summarize the conversation instead of answering
     pub command: Option<String>,
+    /// the mailbox (mail connector) whose tools write without asking in this answer: mail of a
+    /// sender a mail listener lets act
+    pub mail_grant: Option<crate::user_connectors::MailGrant>,
 }
 
 /// Starts generating; returns the hub to stream from.
@@ -632,7 +635,11 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     };
     tools.extend(mcp.iter().filter(|t| !tools.iter().any(|x| x.name == t.def.name)).map(|t| t.def.clone()).collect::<Vec<_>>());
     // the person's own mail (their mail connectors)
-    let mail = if job.model.cap("tools") && job.settings.personal_connectors { crate::user_connectors::mail_tools(&state, job.user.id).await } else { None };
+    let mail = if job.model.cap("tools") && job.settings.personal_connectors {
+        crate::user_connectors::mail_tools(&state, job.user.id, job.mail_grant.clone()).await
+    } else {
+        None
+    };
     if let Some(m) = &mail {
         tools.extend(m.defs.iter().filter(|d| !tools.iter().any(|x| x.name == d.name)).cloned().collect::<Vec<_>>());
     }

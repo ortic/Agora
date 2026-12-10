@@ -236,7 +236,12 @@ allows servers at a URL only. For MCP servers on people's own computers, use loc
   `AGORA_SECRET_KEY`.
 - **Mail listeners**: any number per mailbox, each with its own filter (senders, subjects),
   instructions and chat. New inbox messages that pass a listener's filter are handed to its chat;
-  a message that fits several goes to each.
+  a message that fits several goes to each. Ordered **rules** (senders by address or domain,
+  subject words) choose the project a message is handled in (a chat of the listener per project)
+  and what its sender may do: information only (default), give instructions (mail writes wait for
+  the person's confirmation), act (replies to them and mail to the rule's senders and domains go out
+  without asking), or ignore. Instructions count only from senders the receiving mail server
+  confirmed (DMARC or DKIM in `Authentication-Results`); other mail is information.
 - **HTTP listeners**, any number, each with its own address, token, instructions and chat: `POST {AGORA_BASE_URL}/api/hooks/{id}` with the token shown once at
   creation, as `Authorization: Bearer …` or `?token=…`. The body (JSON, a form, text; 256 kB, 120
   requests an hour) is handed to a chat; an `Idempotency-Key` header makes a repeated request

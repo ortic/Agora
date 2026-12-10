@@ -406,7 +406,7 @@ async fn run(state: &AppState, chat_id: Uuid, user_id: Uuid, prompt: &str) -> Ap
         None => None,
     };
     let user: User = sqlx::query_as("SELECT id, email, name, role, status FROM users WHERE id = $1").bind(user_id).fetch_one(&state.db).await?;
-    if !chats::send_unattended(state, user, Client::default(), &chat, parent, prompt, "schedule").await? {
+    if !chats::send_unattended(state, user, Client::default(), &chat, parent, prompt, "schedule", None).await? {
         return Err(ApiError::Conflict("skipped: the chat went on at the same moment".into()));
     }
     Ok(())

@@ -80,3 +80,6 @@
 - CI's `docker` job builds with the Dockerfile's pinned `rust:` image, not stable: a dependency needing a newer rustc
   (mail-parser 1.x needs 1.98) breaks only that job. Check locally with `docker buildx build --load -t agora:ci-check .`
   (docker-buildx installed 2026-12-09; plain `docker build` fails on `--mount`).
+- Mail rules check (2026-12-10): /tmp/rules (setup.sh on a fresh DB, send.py mails signed with an
+  `Authentication-Results` header, llm.py mock on 18830 replying by `mail_compose` to "I allow" mail), server 8794,
+  pg `agora-rules-pg` on 55447, GreenMail as above; /tmp/pw/rules.mjs screenshots the listener dialog.

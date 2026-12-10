@@ -653,6 +653,7 @@ async fn answer_job(
         desktop,
         cloud_unavailable,
         command,
+        mail_grant: None,
     }
 }
 
@@ -701,14 +702,25 @@ async fn continue_after(state: &AppState, user: User, client: Client, chat_id: U
     let Some((_, m)) = continues(state, chat_id, answer).await? else { return Ok(()) };
     tokio::time::sleep(if m.status == "complete" { CONTINUE_AFTER_DONE } else { CONTINUE_AFTER_ERROR }).await;
     let Some((chat, _)) = continues(state, chat_id, answer).await? else { return Ok(()) };
-    send_unattended(state, user, client, &chat, Some(answer), CONTINUE_TEXT, "continue").await?;
+    send_unattended(state, user, client, &chat, Some(answer), CONTINUE_TEXT, "continue", None).await?;
     Ok(())
 }
 
 /// Sends `text` as the person's message after `parent` (the chat's current end) and starts the
 /// answer, with the chat's settings, without a browser: for `/continue` and `/schedule`. `false`
-/// when the chat went on meanwhile (the person, or another replica).
-pub async fn send_unattended(state: &AppState, user: User, client: Client, chat: &ChatRow, parent: Option<Uuid>, text: &str, command: &str) -> ApiResult<bool> {
+/// when the chat went on meanwhile (the person, or another replica). `mail_grant`: what the mail
+/// tools do without asking in this answer.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_unattended(
+    state: &AppState,
+    user: User,
+    client: Client,
+    chat: &ChatRow,
+    parent: Option<Uuid>,
+    text: &str,
+    command: &str,
+    mail_grant: Option<crate::user_connectors::MailGrant>,
+) -> ApiResult<bool> {
     let chat_id = chat.id;
     let settings = crate::settings::load(state).await?;
     let model_id = chat.model_id.or(settings.default_model_id).ok_or_else(|| ApiError::bad("choose a model"))?;
@@ -758,7 +770,9 @@ pub async fn send_unattended(state: &AppState, user: User, client: Client, chat:
     let flag = |k: &str| s[k].as_bool().unwrap_or(false);
     let (web, knowledge, mcp, cloud) = (flag("webSearch"), flag("knowledge"), flag("mcp"), flag("cloud"));
     let title_after = parent.is_none() && chat.title == "New chat";
-    let job = answer_job(state, user, client, settings, chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, None, title_after, None, None).await;
+    let mut job =
+        answer_job(state, user, client, settings, chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, None, title_after, None, None).await;
+    job.mail_grant = mail_grant;
     chat::start(job);
     Ok(true)
 }

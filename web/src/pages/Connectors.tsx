@@ -1,12 +1,31 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Inbox, Mail, Plus, Webhook } from 'lucide-react'
-import { ago, api, plural, type ModelInfo } from '../api'
+import { ArrowDown, ArrowUp, Inbox, Mail, Plus, Webhook, X } from 'lucide-react'
+import { ago, api, plural, type ModelInfo, type ProjectSummary } from '../api'
 import { CopyButton, Dialog, ErrorText } from '../ui'
 
 type Security = 'tls' | 'starttls' | 'plain'
 type Kind = 'mail' | 'mail_listener' | 'http'
+/** what a listener's rule does with the mail it fits */
+type Access = 'ignore' | 'inform' | 'instruct' | 'act'
+
+interface Rule {
+  /** addresses and domains, comma-separated */
+  from: string | null
+  /** words, comma-separated */
+  subject: string | null
+  /** null: the listener's project */
+  projectId: string | null
+  access: Access
+}
+
+const ACCESS: { value: Access; label: string; hint: string }[] = [
+  { value: 'inform', label: 'Information', hint: 'The model does what your instructions say with it; the mail itself can\'t instruct it.' },
+  { value: 'instruct', label: 'Instructions', hint: 'The model does what the sender asks and can answer them; sending or changing mail waits for your confirmation.' },
+  { value: 'act', label: 'Act (write)', hint: 'Like the above, and without asking you (as far as the mailbox allows) the model answers their mail, sends mail to the senders and domains of the rule, files mail and saves drafts. Mail to anyone else still waits for your confirmation.' },
+  { value: 'ignore', label: 'Ignore', hint: 'Not handed to a chat.' },
+]
 
 interface Endpoint {
   host: string
@@ -27,6 +46,12 @@ interface MailConfig {
   from: string | null
   subject: string | null
   modelId: string | null
+  /** listeners: the project of the chat what arrives goes to */
+  projectId: string | null
+  /** a mail listener: the first that fits a message decides where it goes */
+  rules: Rule[]
+  /** a mail listener: what happens to mail no rule fits */
+  others: 'inform' | 'ignore'
 }
 
 interface Connector {
@@ -40,6 +65,8 @@ interface Connector {
   tokenHint: string | null
   url: string | null
   chatId: string | null
+  /** a listener's chats in projects (its own, outside projects, is chatId) */
+  projectChats: { projectId: string; project: string; chatId: string }[]
   events: number
   lastEventAt: string | null
   lastError: string | null
@@ -180,6 +207,11 @@ function ConnectorCard({ c, all, onEdit }: { c: Connector; all: Connector[]; onE
               {c.config.subject && <> with “{c.config.subject}” in the subject</>}
               {!c.config.from && !c.config.subject && ': all of it'}
               {box && !box.enabled && ' (the mailbox is switched off)'}
+              {(c.config.rules?.length ?? 0) > 0 && <> · {plural(c.config.rules!.length, 'rule')}</>}
+              {c.config.others === 'ignore' && ', other mail ignored'}
+              {box && (c.config.rules ?? []).some((r) => r.access === 'instruct' || r.access === 'act') && !(box.config.allow ?? []).includes('send') && (
+                <div className="faint">Its mailbox doesn't allow sending: senders who may give instructions can't be answered by mail.</div>
+              )}
             </div>
           ) : (
             <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
@@ -190,7 +222,10 @@ function ConnectorCard({ c, all, onEdit }: { c: Connector; all: Connector[]; onE
           {listens && (
             <div className="faint" style={{ fontSize: 12.5, marginTop: 4 }}>
               {c.events > 0 ? <>{plural(c.events, c.kind === 'http' ? 'request' : 'message')} so far, the last {c.lastEventAt ? ago(c.lastEventAt) : ''}</> : c.kind === 'http' ? 'Nothing arrived yet' : 'No mail for it since it listens'}
-              {c.chatId && <> · <Link to={`/c/${c.chatId}`}>its chat</Link></>}
+              {c.chatId && <> · <Link to={`/c/${c.chatId}`}>{c.projectChats.length ? 'its chat outside projects' : 'its chat'}</Link></>}
+              {c.projectChats.map((x) => (
+                <span key={x.chatId}> · <Link to={`/c/${x.chatId}`}>in {x.project}</Link></span>
+              ))}
             </div>
           )}
           {c.lastError && <div className="error-text" style={{ fontSize: 13, marginTop: 4 }}>{c.lastError}</div>}
@@ -232,7 +267,11 @@ function ConnectorDialog({ c, kind, mailboxes, onClose, onToken }: { c: Connecto
     from: cfg.from ?? '',
     subject: cfg.subject ?? '',
     modelId: cfg.modelId ?? '',
+    projectId: cfg.projectId ?? '',
+    rules: (cfg.rules ?? []).map((r): Rule => ({ ...r, from: r.from ?? '', subject: r.subject ?? '', projectId: r.projectId ?? '' })),
+    others: cfg.others ?? 'inform',
   })
+  const projects = useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectSummary[]>('/projects'), staleTime: 30_000, enabled: kind !== 'mail' })
   const [servers, setServers] = useState(!!c)
   const [confirming, setConfirming] = useState(false)
   const domain = f.address.split('@')[1]?.toLowerCase().trim() ?? ''
@@ -259,8 +298,8 @@ function ConnectorDialog({ c, kind, mailboxes, onClose, onToken }: { c: Connecto
         kind === 'mail'
           ? { address: f.address, displayName: f.displayName, username: f.username, imap: f.imap, smtp: f.smtp, allow: f.allow, ask: f.ask }
           : kind === 'mail_listener'
-            ? { mailboxId: f.mailboxId, from: f.from, subject: f.subject, modelId: f.modelId }
-            : { modelId: f.modelId }
+            ? { mailboxId: f.mailboxId, from: f.from, subject: f.subject, modelId: f.modelId, projectId: f.projectId, rules: f.rules, others: f.others }
+            : { modelId: f.modelId, projectId: f.projectId }
       const body = { kind, name: f.name || (kind === 'mail' ? f.address : ''), prompt: f.prompt, config, secret: f.secret || undefined }
       return c ? api.patch<void>(`/me/connectors/${c.id}`, body).then(() => null) : api.post<{ id: string; token: string | null; url: string | null }>('/me/connectors', body)
     },
@@ -277,6 +316,20 @@ function ConnectorDialog({ c, kind, mailboxes, onClose, onToken }: { c: Connecto
       done()
     },
   })
+  const rule = (i: number, r: Partial<Rule>) => setF({ ...f, rules: f.rules.map((x, j) => (j === i ? { ...x, ...r } : x)) })
+  const move = (i: number, by: number) => {
+    const rules = [...f.rules]
+    const [r] = rules.splice(i, 1)
+    rules.splice(i + by, 0, r)
+    setF({ ...f, rules })
+  }
+  const projectOptions = (none: string) => (
+    <>
+      <option value="">{none}</option>
+      {projects.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+    </>
+  )
+  const box = mailboxes.find((m) => m.id === f.mailboxId)
   const allow = (p: 'send' | 'modify' | 'delete', on: boolean) => setF({ ...f, allow: on ? [...f.allow, p] : f.allow.filter((x) => x !== p) })
   const server = (key: 'imap' | 'smtp', label: string, ports: string) => (
     <div className="connector-server">
@@ -386,12 +439,69 @@ function ConnectorDialog({ c, kind, mailboxes, onClose, onToken }: { c: Connecto
             </label>
           </div>
           <div className="hint" style={{ marginTop: -6, marginBottom: 12 }}>Every new message in the inbox that fits is handed to this listener's chat. A message that fits several listeners goes to each of them.</div>
+          <h3 style={{ margin: '4px 0 4px' }}>Senders and projects</h3>
+          <div className="hint" style={{ marginBottom: 8 }}>
+            Rules decide by sender and subject which project a message is handled in (a chat of this listener in that project, with its instructions and files) and how far its sender may instruct the
+            model. The first rule that fits counts: put a sender's special cases (by subject) above their general rule. Senders are addresses (<code>anna@example.com</code>) or domains
+            (<code>@example.com</code>, with its subdomains). Who may give instructions must have their address confirmed by your mail provider (DMARC or DKIM); otherwise their mail is information only.
+          </div>
+          <div className="connector-rules">
+            {f.rules.map((r, i) => (
+              <div className="connector-rule" key={i}>
+                <input className="input" value={r.from ?? ''} onChange={(e) => rule(i, { from: e.target.value })} placeholder="Senders: anna@example.com, @acme.com" aria-label="Senders" />
+                <input className="input" value={r.subject ?? ''} onChange={(e) => rule(i, { subject: e.target.value })} placeholder="Subject words" aria-label="Subject words" />
+                <select className="input" value={r.projectId ?? ''} onChange={(e) => rule(i, { projectId: e.target.value })} aria-label="Project" disabled={r.access === 'ignore'}>
+                  {projectOptions("Listener's project")}
+                </select>
+                <select className="input" value={r.access} onChange={(e) => rule(i, { access: e.target.value as Access })} aria-label="What the sender may do" title={ACCESS.find((a) => a.value === r.access)?.hint}>
+                  {ACCESS.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
+                </select>
+                <div className="connector-rule-tools">
+                  <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} title="Move up"><ArrowUp size={15} /></button>
+                  <button className="icon-btn" disabled={i === f.rules.length - 1} onClick={() => move(i, 1)} title="Move down"><ArrowDown size={15} /></button>
+                  <button className="icon-btn" onClick={() => setF({ ...f, rules: f.rules.filter((_, j) => j !== i) })} title="Remove the rule"><X size={15} /></button>
+                </div>
+              </div>
+            ))}
+            <div>
+              <button className="btn" onClick={() => setF({ ...f, rules: [...f.rules, { from: '', subject: '', projectId: '', access: 'inform' }] })}>
+                <Plus size={15} /> Rule
+              </button>
+            </div>
+          </div>
+          {f.rules.some((r) => r.access === 'instruct' || r.access === 'act') && (
+            <div className="hint" style={{ marginBottom: 10 }}>
+              {ACCESS.filter((a) => a.value === 'instruct' || a.value === 'act').map((a) => <div key={a.value}><b>{a.value === 'act' ? 'Act (write access)' : 'Instructions'}:</b> {a.hint}</div>)}
+              {box && !(box.config.allow ?? []).includes('send') && <div className="error-text">{box.name} doesn't allow sending: allow it in the mailbox so the model can answer them.</div>}
+            </div>
+          )}
+          <div className="two-col">
+            <label className="field">
+              <span>Project of its chat</span>
+              <select className="input" value={f.projectId} onChange={(e) => setF({ ...f, projectId: e.target.value })}>
+                {projectOptions('No project')}
+              </select>
+            </label>
+            <label className="field">
+              <span>Mail no rule fits</span>
+              <select className="input" value={f.others} onChange={(e) => setF({ ...f, others: e.target.value as 'inform' | 'ignore' })}>
+                <option value="inform">Information for me, in the listener's project</option>
+                <option value="ignore">Ignore</option>
+              </select>
+            </label>
+          </div>
         </>
       ) : (
         <>
           <label className="field">
             <span>Name</span>
             <input className="input" autoFocus={!c} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Build failures" maxLength={60} />
+          </label>
+          <label className="field">
+            <span>Project of its chat</span>
+            <select className="input" value={f.projectId} onChange={(e) => setF({ ...f, projectId: e.target.value })}>
+              {projectOptions('No project')}
+            </select>
           </label>
           <div className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
             {c ? (
@@ -421,7 +531,7 @@ function ConnectorDialog({ c, kind, mailboxes, onClose, onToken }: { c: Connecto
               {models.data?.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
             <div className="hint">
-              Everything goes to one chat, which appears in your chat list{c?.chatId ? <> (<Link to={`/c/${c.chatId}`} onClick={onClose}>open it</Link>)</> : ' with the first event'}. There you can change its model and what it may use, like in any chat.
+              {kind === 'mail_listener' ? 'Everything goes to a chat per project' : 'Everything goes to one chat'}, which appears in your chat list{c?.chatId ? <> (<Link to={`/c/${c.chatId}`} onClick={onClose}>open it</Link>)</> : ' with the first event'}. There you can change its model and what it may use, like in any chat.
               {c?.chatId && ' The model chosen here counts when a new chat is made (after you deleted the old one).'}
             </div>
           </label>

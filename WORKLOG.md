@@ -787,3 +787,25 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   left out, reload keeps it open, close; screenshots at 1400 px and 390 px.
 - Not done: the file's whole current content or a net diff over several edits (the server only has
   the tool inputs), jumping from a change to its call in the thread.
+
+## 2026-12-10: rules of mail listeners (senders → projects, who may instruct or act)
+
+- What: a mail listener has ordered rules (senders as addresses or domains, subject words → project,
+  access); the first that fits decides; a default project and "mail no rule fits: information / ignore".
+  Access: `inform` (as before), `instruct` (the sender's requests are carried out, mail writes wait for
+  the person's confirmation), `act` (also without asking: replies (not to all) to the mail that arrived,
+  mail to the rule's senders/domains, filing, drafts in that mailbox; anything else asks), `ignore`.
+  `instruct`/`act` need the sender confirmed by the topmost `Authentication-Results` (dmarc=pass, or
+  dkim=pass for the From domain); otherwise the event is downgraded to `inform` with a note. A listener
+  has a chat per project (`user_connector_chats`, migration 0021); events keep project, access, sender
+  and allowed recipients and are batched per (project, access). The grant reaches the answer as
+  `Job.mail_grant` (`send_unattended`'s new argument). HTTP listeners got a project too.
+- Verified: unit tests (rule order, sender/domain matching, header verification incl. forged lower and
+  body headers, grants per call); end to end on GreenMail with a mock model (/tmp/rules: setup.sh,
+  send.py, llm.py): signed "shop" mail from bob → Shop chat, `mail_compose` reply ran unasked and reached
+  bob; signed other mail → Acme chat, reply waited for confirmation; unsigned mail → downgraded, spam
+  ignored, others → Acme; chats carry their project's context. Chromium: the rule editor, no console errors.
+- Not covered / known risk: a provider that adds no `Authentication-Results` leaves a forged one in the
+  incoming mail as the topmost header, which would pass; Gmail, Fastmail, M365 add theirs. Not tried with
+  a real provider. A sender in several projects is handled by ordered rules (subject words), not by the
+  model choosing the project.
