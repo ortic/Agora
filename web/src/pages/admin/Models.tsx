@@ -14,6 +14,8 @@ interface Provider {
   headerNames: string[]
   enabled: boolean
   models: number
+  /** models shared from someone's computer (Agora Desktop): offered while it is connected */
+  device: { id: string; name: string | null; user: string | null; online: boolean } | null
 }
 
 interface AdminModel {
@@ -39,6 +41,10 @@ interface AdminModel {
   providerKind: string
   providerName: string
   providerEnabled: boolean
+  /** shared from a computer; offered while it is connected and shares the model */
+  shared: boolean
+  providerOnline: boolean
+  withdrawn: boolean
   groupIds: string[]
 }
 
@@ -91,13 +97,22 @@ export function ModelsAdmin() {
                 <td>
                   <div style={{ fontWeight: 600 }}>{p.name}</div>
                   <span className="badge">{p.kind === 'anthropic' ? 'Anthropic' : p.kind === 'claude_code' ? 'Claude Code' : 'OpenAI-compatible'}</span>
+                  {p.device && <span className={p.device.online ? 'badge accent' : 'badge'} style={{ marginLeft: 4 }}>{p.device.online ? 'online' : 'offline'}</span>}
                   {!p.enabled && <span className="badge danger" style={{ marginLeft: 4 }}>off</span>}
                 </td>
-                <td className="mono">{p.baseUrl}</td>
-                <td className="mono">{p.apiKeyHint ?? '—'}</td>
+                {p.device ? (
+                  <td colSpan={2} className="muted">
+                    Shared from {p.device.name ?? 'a computer'}{p.device.user ? ` by ${p.device.user}` : ''} with Agora Desktop
+                  </td>
+                ) : (
+                  <>
+                    <td className="mono">{p.baseUrl}</td>
+                    <td className="mono">{p.apiKeyHint ?? '—'}</td>
+                  </>
+                )}
                 <td className="num">{p.models}</td>
                 <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
-                  <button className="btn small" onClick={() => setDiscover(p)}>Add models</button>{' '}
+                  {!p.device && <button className="btn small" onClick={() => setDiscover(p)}>Add models</button>}{' '}
                   <button className="btn small ghost" onClick={() => setEditProvider(p)}>Edit</button>
                 </td>
               </tr>
@@ -131,7 +146,10 @@ export function ModelsAdmin() {
                   <div style={{ fontWeight: 600 }}>{m.displayName}</div>
                   <div className="mono faint">{m.model}</div>
                 </td>
-                <td>{m.providerName}</td>
+                <td>
+                  {m.providerName}
+                  {m.shared && <div className="faint">{m.withdrawn ? 'not shared at the moment' : m.providerOnline ? 'online' : 'offline'}</div>}
+                </td>
                 <td className="num">
                   {usd(m.inputPrice, 2)} / {usd(m.outputPrice, 2)}
                 </td>
@@ -162,6 +180,7 @@ export function ModelsAdmin() {
 function ProviderDialog({ provider, onClose }: { provider: Provider | null; onClose: () => void }) {
   const qc = useQueryClient()
   const [preset, setPreset] = useState(0)
+  const shared = !!provider?.device
   const [form, setForm] = useState({
     name: provider?.name ?? PRESETS[0].name,
     kind: provider?.kind ?? PRESETS[0].kind,
@@ -180,7 +199,7 @@ function ProviderDialog({ provider, onClose }: { provider: Provider | null; onCl
           throw new Error('Extra headers must be a JSON object, e.g. {"OpenAI-Organization": "org-…"}')
         }
       }
-      const body = { name: form.name, kind: form.kind, baseUrl: form.baseUrl || undefined, apiKey: form.apiKey || undefined, headers, enabled: form.enabled }
+      const body = shared ? { name: form.name, enabled: form.enabled } : { name: form.name, kind: form.kind, baseUrl: form.baseUrl || undefined, apiKey: form.apiKey || undefined, headers, enabled: form.enabled }
       return provider ? api.patch(`/admin/providers/${provider.id}`, body) : api.post('/admin/providers', body)
     },
     onSuccess: () => {
@@ -221,6 +240,12 @@ function ProviderDialog({ provider, onClose }: { provider: Provider | null; onCl
         <span>Name</span>
         <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
       </label>
+      {shared && (
+        <p className="muted" style={{ marginTop: 0 }}>
+          These models run on {provider?.device?.name ?? 'a computer'}{provider?.device?.user ? ` of ${provider.device.user}` : ''} and are shared with Agora Desktop: there is no address or key to set. They are offered while that computer is connected; which models it shares is chosen in the app.
+        </p>
+      )}
+      {!shared && <>
       <label className="field">
         <span>Base URL</span>
         <input className="input" value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} placeholder={form.kind === 'anthropic' ? 'https://api.anthropic.com' : 'https://…/v1'} />
@@ -240,6 +265,7 @@ function ProviderDialog({ provider, onClose }: { provider: Provider | null; onCl
         <span>Extra headers (JSON)</span>
         <input className="input mono" value={form.headers} onChange={(e) => setForm({ ...form, headers: e.target.value })} placeholder={provider?.headerNames.length ? `unchanged (${provider.headerNames.join(', ')})` : '{"X-Header": "value"}'} />
       </label>
+      </>}
       <label className="check">
         <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Enabled
       </label>

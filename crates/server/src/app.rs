@@ -49,6 +49,11 @@ impl AppState {
             sqlx::postgres::PgPoolOptions::new().max_connections(30).acquire_timeout(std::time::Duration::from_secs(10)).connect(&config.database_url).await?;
         sqlx::migrate!("./migrations").run(&db).await?;
         sqlx::query("INSERT INTO settings (id) VALUES (true) ON CONFLICT DO NOTHING").execute(&db).await?;
+        // models shared from people's computers are offered while their app is connected, and none
+        // is yet. (With several replicas a device connected to another replica is marked offline
+        // here until it announces its models again, and can't be reached from this one anyway:
+        // sharing models needs a single replica.)
+        sqlx::query("UPDATE providers SET online = false WHERE device_id IS NOT NULL").execute(&db).await?;
         let providers = crate::sso::load(&config)?;
         let secrets = crate::crypto::Secrets::new(&config.secret_key);
         crate::mcp::set_call_timeout(config.mcp_call_timeout_secs);

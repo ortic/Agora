@@ -3,7 +3,7 @@
 //! are sent to their signed-in app over a WebSocket and answered from there.
 //!
 //! What the app may do is decided here, per person: administrators grant the features
-//! (`desktop`, `code`, `browser`) and each local connector to everyone, to groups or to nobody.
+//! (`desktop`, `code`, `browser`, `models`) and each local connector to everyone, to groups or to nobody.
 //! A model is only ever offered the tools of features its user was granted, and every call is
 //! recorded (`tool_events`, audit log).
 
@@ -204,6 +204,8 @@ pub struct Policy {
     pub connectors: Vec<LocalConnector>,
     /// May work in a cloud environment on the server instead of on the computer?
     pub cloud: bool,
+    /// May offer models of the Ollama on their computer to everyone in Agora?
+    pub share_models: bool,
 }
 
 /// `$1` = user id, `f` = desktop_features.
@@ -235,6 +237,7 @@ pub async fn policy(state: &AppState, user: Uuid) -> anyhow::Result<Policy> {
         browser: granted.get("browser").map(|c| serde_json::from_value(c.clone()).unwrap_or_default()),
         connectors,
         cloud: granted.contains_key("cloud"),
+        share_models: granted.contains_key("models"),
     })
 }
 
@@ -597,11 +600,20 @@ pub struct Device {
     /// tools the device found on its local connectors, by connector
     pub tools: Mutex<HashMap<Uuid, Vec<ToolDef>>>,
     pending: Mutex<HashMap<String, mpsc::UnboundedSender<Reply>>>,
+    /// requests to models this device shares that it is answering, by request id
+    relays: Mutex<HashMap<String, mpsc::UnboundedSender<Relayed>>>,
 }
 
 impl Device {
     pub fn new(user_id: Uuid, tx: mpsc::UnboundedSender<Value>) -> Arc<Device> {
-        Arc::new(Device { user_id, conn_id: new_id(), tx, tools: Mutex::new(HashMap::new()), pending: Mutex::new(HashMap::new()) })
+        Arc::new(Device {
+            user_id,
+            conn_id: new_id(),
+            tx,
+            tools: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+            relays: Mutex::new(HashMap::new()),
+        })
     }
 
     /// A message from the device about a call.
@@ -616,9 +628,22 @@ impl Device {
         }
     }
 
-    /// The device went away: its calls fail.
+    /// A message from the device about a request to one of its models.
+    pub fn relayed(&self, id: &str, msg: Relayed) {
+        let mut relays = self.relays.lock().expect("relays");
+        let done = matches!(msg, Relayed::End(_));
+        if let Some(tx) = relays.get(id) {
+            let _ = tx.send(msg);
+        }
+        if done {
+            relays.remove(id);
+        }
+    }
+
+    /// The device went away: its calls fail, and the answers of its models end.
     pub fn close(&self) {
         self.pending.lock().expect("pending calls").clear();
+        self.relays.lock().expect("relays").clear();
     }
 }
 
@@ -789,6 +814,260 @@ pub async fn record(
     }
 }
 
+// ---- shared models -------------------------------------------------------------------------
+//
+// A person's app offers models of the Ollama on their computer to everyone. Each such device has
+// a provider of kind `openai` whose base URL is this server's own relay route
+// (`/api/desktop/relay/{provider}`): the chat code talks to it like to any OpenAI-compatible
+// service (streaming, retries, discovery), and the route passes the request down the device's
+// WebSocket and the device's answer back.
+
+/// Most models one device may share, and the longest name of one.
+pub const MAX_SHARED_MODELS: usize = 50;
+const MAX_MODEL_NAME_CHARS: usize = 200;
+
+/// A model a device shares, as its app announces it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SharedModel {
+    pub model: String,
+    pub context_window: Option<i64>,
+    pub vision: bool,
+    pub tools: bool,
+    pub reasoning: bool,
+}
+
+impl Default for SharedModel {
+    fn default() -> Self {
+        SharedModel { model: String::new(), context_window: None, vision: false, tools: true, reasoning: false }
+    }
+}
+
+/// What the app's `models` message lists: named models, each once, within the limits.
+pub fn shared_models(list: &Value) -> Vec<SharedModel> {
+    let mut out: Vec<SharedModel> = Vec::new();
+    for m in list.as_array().into_iter().flatten() {
+        let Ok(mut m) = serde_json::from_value::<SharedModel>(m.clone()) else { continue };
+        m.model = m.model.trim().to_string();
+        if m.model.is_empty()
+            || m.model.chars().count() > MAX_MODEL_NAME_CHARS
+            || m.model.chars().any(char::is_control)
+            || out.iter().any(|o| o.model == m.model)
+        {
+            continue;
+        }
+        m.context_window = m.context_window.filter(|c| (1..=i32::MAX as i64).contains(c));
+        out.push(m);
+        if out.len() == MAX_SHARED_MODELS {
+            break;
+        }
+    }
+    out
+}
+
+/// Where the server reaches itself: the relay route of a device's provider.
+fn relay_url(state: &AppState, provider: Uuid) -> String {
+    let bind = state.config.bind;
+    let host = match bind.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_string(),
+        std::net::IpAddr::V4(ip) => ip.to_string(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+    };
+    format!("http://{host}:{}/api/desktop/relay/{provider}", bind.port())
+}
+
+/// The device's models aren't offered any more (it disconnected, was signed out, or its person
+/// may not share models any longer). They come back when its app announces them again.
+pub async fn models_offline(state: &AppState, device: Uuid) {
+    if let Err(e) = sqlx::query("UPDATE providers SET online = false WHERE device_id = $1 AND online").bind(device).execute(&state.db).await {
+        tracing::warn!("marking a device's models offline failed: {e}");
+    }
+}
+
+/// The app's `models` message: the complete list of models this device shares now. Makes the
+/// device's provider when there is none, and its model rows follow the list: new names are added
+/// (open to everyone, free), names no longer shared go when nothing refers to them and are marked
+/// `withdrawn` otherwise. What an administrator set on a row (name, access, enabled) stays.
+pub async fn share_models(state: &AppState, device_id: Uuid, dev: &Device, list: &Value) -> anyhow::Result<()> {
+    // (asked now: an administrator may have withdrawn it since the app connected)
+    if !policy(state, dev.user_id).await?.share_models {
+        models_offline(state, device_id).await;
+        return Ok(());
+    }
+    // (a connection that was replaced meanwhile has nothing to say any more)
+    if !state.devices.get(&device_id).is_some_and(|d| d.conn_id == dev.conn_id) {
+        return Ok(());
+    }
+    let shared = shared_models(list);
+    let Some((device_name, user_name, user_email)): Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT d.name, u.name, u.email FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = $1 AND d.revoked_at IS NULL")
+            .bind(device_id)
+            .fetch_optional(&state.db)
+            .await?
+    else {
+        return Ok(());
+    };
+    let mut provider: Option<Uuid> = sqlx::query_scalar("SELECT id FROM providers WHERE device_id = $1").bind(device_id).fetch_optional(&state.db).await?;
+    if provider.is_none() {
+        if shared.is_empty() {
+            return Ok(());
+        }
+        let person = Some(user_name.trim()).filter(|n| !n.is_empty()).map(String::from).or(user_email).unwrap_or_default();
+        let token = crate::auth::random_token();
+        sqlx::query(
+            "INSERT INTO providers (id, name, kind, base_url, api_key_enc, api_key_hint, device_id, online) VALUES ($1, $2, 'openai', $3, $4, NULL, $5, false)
+             ON CONFLICT (device_id) WHERE device_id IS NOT NULL DO NOTHING",
+        )
+        .bind(new_id())
+        .bind(format!("{device_name} ({person})"))
+        .bind("")
+        .bind(state.secrets.encrypt(&token)?)
+        .bind(device_id)
+        .execute(&state.db)
+        .await?;
+        provider = sqlx::query_scalar("SELECT id FROM providers WHERE device_id = $1").bind(device_id).fetch_optional(&state.db).await?;
+    }
+    let provider = provider.ok_or_else(|| anyhow::anyhow!("the device's provider wasn't made"))?;
+
+    let mut tx = state.db.begin().await?;
+    // (the port may have changed since the provider was made)
+    sqlx::query("UPDATE providers SET base_url = $2, online = true WHERE id = $1").bind(provider).bind(relay_url(state, provider)).execute(&mut *tx).await?;
+    let rows: Vec<(Uuid, String, bool)> =
+        sqlx::query_as("SELECT id, model, withdrawn FROM models WHERE provider_id = $1").bind(provider).fetch_all(&mut *tx).await?;
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
+    for m in &shared {
+        let caps = json!({ "vision": m.vision, "tools": m.tools, "reasoning": m.reasoning });
+        match rows.iter().find(|r| r.1 == m.model) {
+            Some((id, _, withdrawn)) => {
+                if *withdrawn {
+                    added.push(m.model.clone());
+                }
+                // what the device knows about the model follows it, until an administrator edits the row
+                sqlx::query(
+                    "UPDATE models SET withdrawn = false,
+                            context_window = CASE WHEN updated_at = created_at THEN $2 ELSE context_window END,
+                            capabilities = CASE WHEN updated_at = created_at THEN $3 ELSE capabilities END
+                      WHERE id = $1",
+                )
+                .bind(id)
+                .bind(m.context_window.map(|c| c as i32))
+                .bind(&caps)
+                .execute(&mut *tx)
+                .await?;
+            }
+            None => {
+                added.push(m.model.clone());
+                sqlx::query(
+                    "INSERT INTO models (id, provider_id, model, display_name, context_window, capabilities, access, position)
+                     VALUES ($1, $2, $3, $4, $5, $6, 'all', (SELECT coalesce(max(position), 0) + 1 FROM models))",
+                )
+                .bind(new_id())
+                .bind(provider)
+                .bind(&m.model)
+                .bind(format!("{} · {device_name}", m.model))
+                .bind(m.context_window.map(|c| c as i32))
+                .bind(&caps)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+    }
+    for (id, model, withdrawn) in rows.iter().filter(|r| !shared.iter().any(|m| m.model == r.1)) {
+        if !*withdrawn {
+            removed.push(model.clone());
+        }
+        // gone when nothing would miss it: no chat, message or usage refers to it and no
+        // administrator touched it; otherwise it waits for the device to share it again
+        let deleted = sqlx::query(
+            "DELETE FROM models m WHERE m.id = $1 AND m.updated_at = m.created_at
+                AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.model_id = m.id) AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.model_id = m.id)
+                AND NOT EXISTS (SELECT 1 FROM usage_events e WHERE e.model_id = m.id) AND NOT EXISTS (SELECT 1 FROM model_groups g WHERE g.model_id = m.id)",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if deleted == 0 && !*withdrawn {
+            sqlx::query("UPDATE models SET withdrawn = true WHERE id = $1").bind(id).execute(&mut *tx).await?;
+        }
+    }
+    // a device that shares nothing and left nothing behind needs no provider
+    if shared.is_empty() {
+        sqlx::query("DELETE FROM providers p WHERE p.id = $1 AND NOT EXISTS (SELECT 1 FROM models m WHERE m.provider_id = p.id)")
+            .bind(provider)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    if !added.is_empty() || !removed.is_empty() {
+        let user = crate::routes::auth::load_user(state, dev.user_id).await.ok();
+        crate::audit::log(
+            state,
+            user.as_ref(),
+            None,
+            "desktop.models_shared",
+            Some(("device", device_id.to_string())),
+            json!({ "device": device_name, "models": shared.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), "added": added, "removed": removed }),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// What a device sends about a request to one of its models.
+#[derive(Debug)]
+pub enum Relayed {
+    /// the HTTP status its Ollama answered with
+    Head(u16),
+    /// the next piece of the answer's body
+    Chunk(String),
+    /// the end, with what went wrong if something did
+    End(Option<String>),
+}
+
+/// A request to a shared model while its device answers it. Dropped (the answer is complete, the
+/// one who asked went away, the wait was too long): the device is told to stop unless it finished.
+pub struct Relay {
+    dev: Arc<Device>,
+    id: String,
+    rx: mpsc::UnboundedReceiver<Relayed>,
+    finished: bool,
+}
+
+impl Relay {
+    /// Sends `body` (an OpenAI-style request for `path`) to the device.
+    pub fn start(dev: Arc<Device>, path: &str, body: Value) -> Option<Relay> {
+        let id = Uuid::new_v4().to_string();
+        let (tx, rx) = mpsc::unbounded_channel();
+        dev.relays.lock().expect("relays").insert(id.clone(), tx);
+        let relay = Relay { dev, id, rx, finished: false };
+        // (a failed send drops `relay`, which tidies up)
+        relay.dev.tx.send(json!({ "type": "llm", "id": relay.id, "path": path, "body": body })).ok()?;
+        Some(relay)
+    }
+
+    /// The device's next message; `None` when it disconnected.
+    pub async fn next(&mut self) -> Option<Relayed> {
+        let msg = self.rx.recv().await;
+        // (after `[DONE]` the reader has all it wants and may go before the device's end arrives:
+        // nothing is left to stop then)
+        if matches!(&msg, Some(Relayed::End(_))) || matches!(&msg, Some(Relayed::Chunk(c)) if c.contains("data: [DONE]")) {
+            self.finished = true;
+        }
+        msg
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.dev.relays.lock().expect("relays").remove(&self.id);
+        if !self.finished {
+            let _ = self.dev.tx.send(json!({ "type": "cancel", "id": self.id }));
+        }
+    }
+}
+
 /// Sends every connected device its current policy (after an administrator changed it), and
 /// drops the devices of people who may not use the app any more.
 pub async fn push_policies(state: &AppState) {
@@ -796,9 +1075,13 @@ pub async fn push_policies(state: &AppState) {
     for (id, dev) in devices {
         match policy(state, dev.user_id).await {
             Ok(p) if p.desktop => {
+                if !p.share_models {
+                    models_offline(state, id).await;
+                }
                 let _ = dev.tx.send(json!({ "type": "policy", "policy": p }));
             }
             Ok(_) => {
+                models_offline(state, id).await;
                 let _ = dev.tx.send(json!({ "type": "bye", "reason": "Agora Desktop isn't enabled for your account any more." }));
                 state.devices.remove_if(&id, |_, d| d.conn_id == dev.conn_id);
                 dev.close();
@@ -847,5 +1130,55 @@ mod tests {
     fn connector_tool_names() {
         assert_eq!(connector_tool_name("Jira (local)", "search.issues"), "jira_local__search_issues");
         assert!(connector_tool_name("A very long connector name that goes on and on", &"x".repeat(100)).len() <= 64);
+    }
+
+    #[test]
+    fn shared_model_lists() {
+        let list = json!([
+            { "model": " llama3.3:70b ", "contextWindow": 131072, "vision": false, "tools": true, "reasoning": false },
+            { "model": "llama3.3:70b" },
+            { "model": "" },
+            { "model": "x".repeat(201) },
+            { "model": "qwen3", "contextWindow": -5, "vision": true },
+            "nonsense",
+        ]);
+        let got = shared_models(&list);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], SharedModel { model: "llama3.3:70b".into(), context_window: Some(131072), vision: false, tools: true, reasoning: false });
+        assert_eq!(got[1], SharedModel { model: "qwen3".into(), context_window: None, vision: true, tools: true, reasoning: false });
+        let many = Value::Array((0..80).map(|i| json!({ "model": format!("m{i}") })).collect());
+        assert_eq!(shared_models(&many).len(), MAX_SHARED_MODELS);
+        assert!(shared_models(&json!({ "not": "a list" })).is_empty());
+    }
+
+    #[tokio::test]
+    async fn relays() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let dev = Device::new(Uuid::new_v4(), tx);
+        // an answer that completes: nothing is cancelled
+        let mut r = Relay::start(dev.clone(), "/chat/completions", json!({ "model": "m" })).unwrap();
+        let sent = rx.recv().await.unwrap();
+        assert_eq!(sent["type"], "llm");
+        assert_eq!(sent["path"], "/chat/completions");
+        assert_eq!(sent["body"]["model"], "m");
+        let id = sent["id"].as_str().unwrap().to_string();
+        dev.relayed(&id, Relayed::Head(200));
+        dev.relayed(&id, Relayed::Chunk("data: x\n\n".into()));
+        dev.relayed(&id, Relayed::End(None));
+        assert!(matches!(r.next().await, Some(Relayed::Head(200))));
+        assert!(matches!(r.next().await, Some(Relayed::Chunk(c)) if c == "data: x\n\n"));
+        assert!(matches!(r.next().await, Some(Relayed::End(None))));
+        drop(r);
+        assert!(rx.try_recv().is_err());
+        // the one who asked goes away: the device is told to stop
+        let r = Relay::start(dev.clone(), "/chat/completions", json!({})).unwrap();
+        let id = rx.recv().await.unwrap()["id"].as_str().unwrap().to_string();
+        drop(r);
+        assert_eq!(rx.recv().await.unwrap(), json!({ "type": "cancel", "id": id }));
+        assert!(dev.relays.lock().unwrap().is_empty());
+        // the device goes away: the answer ends
+        let mut r = Relay::start(dev.clone(), "/chat/completions", json!({})).unwrap();
+        dev.close();
+        assert!(r.next().await.is_none());
     }
 }

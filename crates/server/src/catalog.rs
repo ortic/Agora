@@ -32,16 +32,25 @@ pub struct ModelRow {
     pub provider_kind: String,
     pub provider_name: String,
     pub provider_enabled: bool,
+    /// the model is shared from a computer (Agora Desktop) …
+    pub shared: bool,
+    /// … that is connected, and …
+    pub provider_online: bool,
+    /// … doesn't offer it at the moment
+    pub withdrawn: bool,
 }
 
 pub const MODEL_SELECT: &str = "SELECT m.id, m.provider_id, m.model, m.display_name, m.description, m.enabled, m.input_price, m.output_price,
         m.cache_read_price, m.cache_write_price, m.search_price, m.context_window, m.max_output_tokens, m.capabilities, m.params, m.access,
-        m.position, p.kind AS provider_kind, p.name AS provider_name, p.enabled AS provider_enabled
+        m.position, p.kind AS provider_kind, p.name AS provider_name, p.enabled AS provider_enabled,
+        p.device_id IS NOT NULL AS shared, p.online AS provider_online, m.withdrawn
    FROM models m JOIN providers p ON p.id = m.provider_id";
 
 /// Rule for "may this user use the model" (`$1` = user id): enabled, provider enabled, and open
 /// to everyone or to one of the user's groups. Administrators may use every enabled model.
-const ACCESS: &str = "m.enabled AND p.enabled AND (m.access = 'all'
+/// A model shared from someone's computer (Agora Desktop) only while that computer is connected
+/// (`p.online`) and shares it (`m.withdrawn`).
+const ACCESS: &str = "m.enabled AND p.enabled AND p.online AND NOT m.withdrawn AND (m.access = 'all'
     OR EXISTS (SELECT 1 FROM users u WHERE u.id = $1 AND u.role IN ('owner', 'admin'))
     OR EXISTS (SELECT 1 FROM model_groups mg JOIN group_members gm ON gm.group_id = mg.group_id WHERE mg.model_id = m.id AND gm.user_id = $1))";
 

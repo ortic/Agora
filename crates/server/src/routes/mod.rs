@@ -106,6 +106,10 @@ pub fn api() -> Router<AppState> {
         .route("/desktop/login/{code}", get(desktop::login_info).post(desktop::login_decide))
         .route("/desktop/policy", get(desktop::my_policy))
         .route("/desktop/ws", get(desktop::ws))
+        // models shared from a device: the server's own requests to them (the provider's token is
+        // the credential; no session, so no CSRF header either)
+        .route("/desktop/relay/{provider}/models", get(desktop::relay_models))
+        .route("/desktop/relay/{provider}/chat/completions", post(desktop::relay_chat))
         .route("/me/devices", get(desktop::my_devices))
         .route("/me/devices/{id}", delete(desktop::revoke_my_device))
         .route("/admin/desktop", get(desktop::admin_get))
