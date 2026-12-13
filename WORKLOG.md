@@ -853,3 +853,29 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
 - Not covered / known: an error before the answer starts (Ollama not running) is a 502, which the model
   client retries (three requests to the device). Admin pages built, not looked at in a browser. Speech
   settings can still pick a shared provider (no audio routes). Needs a single replica. Not tried with a real Ollama.
+
+## 2026-12-13 — Agora Desktop: local model servers of any kind (speech, pictures, video)
+
+Server side of the design "running and sharing local model servers" (app side: AgoraDesktop
+`local_servers.rs`). Generalizes the Ollama sharing of `desktop-shared-models`.
+
+- Policy `shareKinds`: the "models" feature's config `{ kinds: [speech, image, video] }`; chat
+  is always included. Administration → Desktop → Share models has a checkbox per kind.
+- `models` entries carry `kind` (and `state`, ignored); kinds the policy doesn't take are left
+  out. Speech, image and video models get `capabilities.generates` = audio/image/video, so they
+  are the generate_audio / generate_image / generate_video tools (and can be the read-aloud model).
+- One relay route `GET|POST /api/desktop/relay/{provider}/{*path}` for the paths of all four kinds
+  (`relay_path_allowed`). An app that says `modelRequests: true` gets `model_request` (JSON body,
+  or `body_base64` for multipart) and answers with `model_status`, `model_response_head`, binary
+  frames (id length byte, id, data) and `model_response_end`/`model_error`; older apps keep `llm`
+  for chat. `queued`/`starting` extend the wait for the head by the app's `timeoutSeconds`.
+- Video jobs: the id of a `POST /videos` answer is kept per connection (job → model); polling a
+  job of a connection that is gone answers 404 "the video was lost: … disconnected".
+- Verified: unit tests (kinds, paths, frames, multipart model name, relays both ways); end to end
+  with the test server in /home/agora/shared-models-test (`local-servers-e2e.sh`): real
+  agora-agent with a stand-in TTS server that loads 3 s, `/api/speech/audio` with the device's
+  model as read-aloud model → it started on demand, 300 KB audio came back in binary chunks (4.1 s),
+  Ctrl+C on the agent stopped the server and took the model offline.
+- Not verified: a video end to end (needs a chat model that calls generate_video); the chat
+  doesn't show "starting … on …" (the status only lengthens the wait); a cold start longer than
+  the HTTP client's read timeout (`AGORA_MODEL_TIMEOUT_SECS`, 300 s) still fails.
