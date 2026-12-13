@@ -463,11 +463,21 @@ pub async fn generate_speech(
 }
 
 /// How long to wait between asking whether a video is done.
-const VIDEO_POLL_SECS: u64 = 5;
+const VIDEO_POLL_SECS: u64 = if cfg!(test) { 0 } else { 5 };
 
-/// Text to video, OpenAI's Videos API as Sora and servers copying it (LTX) offer it: the job is
-/// created (`POST {base}/videos`), asked about until it is done (`GET {base}/videos/{id}`) and
-/// the file downloaded (`GET {base}/videos/{id}/content`), all within `ep.timeout_secs`.
+/// A picture a video starts from (`input_reference`).
+pub struct Reference {
+    pub name: String,
+    pub media_type: String,
+    pub data: bytes::Bytes,
+}
+
+/// Text (and a picture) to video, OpenAI's Videos API as Sora and servers copying it (LTX) offer
+/// it: the job is created (`POST {base}/videos`, as JSON, or as a form with the picture as the
+/// file `input_reference` the video starts from), asked about until it is done
+/// (`GET {base}/videos/{id}`) and the file downloaded (`GET {base}/videos/{id}/content`), all
+/// within `ep.timeout_secs`.
+#[allow(clippy::too_many_arguments)]
 pub async fn generate_video(
     http: &reqwest::Client,
     ep: &Endpoint,
@@ -475,21 +485,39 @@ pub async fn generate_video(
     prompt: &str,
     seconds: Option<u32>,
     size: Option<&str>,
+    reference: Option<&Reference>,
     cancel: &CancellationToken,
     on_progress: &mut (dyn FnMut(Option<f64>) + Send),
 ) -> Result<Generated, LlmError> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(ep.timeout_secs);
-    let mut body = json!({ "model": model, "prompt": prompt });
     // OpenAI takes the length as a string ("4"); servers that copy it read it either way
+    let mut fields: Vec<(&str, String)> = vec![("model", model.to_string()), ("prompt", prompt.to_string())];
     if let Some(s) = seconds {
-        body["seconds"] = json!(s.to_string());
+        fields.push(("seconds", s.to_string()));
     }
-    if let Some(s) = size.filter(|s| !s.trim().is_empty()) {
-        body["size"] = json!(s.trim());
+    if let Some(s) = size.map(str::trim).filter(|s| !s.is_empty()) {
+        fields.push(("size", s.to_string()));
     }
-    let body = serde_json::to_vec(&body).map_err(|e| LlmError::Http(e.to_string()))?;
+    if let Some(r) = reference {
+        reqwest::multipart::Part::bytes(Vec::new()).mime_str(&r.media_type).map_err(|_| LlmError::Http("the picture's type isn't valid".into()))?;
+    }
+    let body = serde_json::to_vec(&fields.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>())
+        .map_err(|e| LlmError::Http(e.to_string()))?;
     let resp = super::send(
-        || request(http, ep, reqwest::Method::POST, "/videos").header("content-type", "application/json").body(body.clone()),
+        || {
+            let r = request(http, ep, reqwest::Method::POST, "/videos");
+            match reference {
+                None => r.header("content-type", "application/json").body(body.clone()),
+                Some(pic) => {
+                    let file = reqwest::multipart::Part::stream_with_length(pic.data.clone(), pic.data.len() as u64)
+                        .file_name(pic.name.clone())
+                        .mime_str(&pic.media_type)
+                        .expect("checked");
+                    let form = fields.iter().fold(reqwest::multipart::Form::new(), |f, (k, v)| f.text(*k, v.clone())).part("input_reference", file);
+                    r.multipart(form)
+                }
+            }
+        },
         cancel,
         ep.timeout_secs,
     )
@@ -556,6 +584,62 @@ fn video_state(job: &Value) -> VideoState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Videos API that makes the video on the second question, and what it was sent.
+    async fn video_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
+        use axum::routing::{get, post};
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let s = seen.clone();
+        let app = axum::Router::new()
+            .route(
+                "/v1/videos",
+                post(move |h: axum::http::HeaderMap, body: bytes::Bytes| async move {
+                    let ct = h.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                    s.lock().unwrap().push((ct, body.to_vec()));
+                    axum::Json(json!({ "id": "video_1", "object": "video", "status": "queued" }))
+                }),
+            )
+            .route(
+                "/v1/videos/{id}",
+                get(move || async move {
+                    let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::Json(if n == 0 { json!({ "status": "in_progress", "progress": 50 }) } else { json!({ "status": "completed", "seconds": "4" }) })
+                }),
+            )
+            .route("/v1/videos/{id}/content", get(|| async { b"\0\0\0\x20ftypisom-a-video".to_vec() }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}/v1"), seen)
+    }
+
+    #[tokio::test]
+    async fn makes_videos_from_text_and_pictures() {
+        let (base, seen) = video_service().await;
+        let ep = Endpoint { kind: super::super::Kind::Openai, base_url: base, api_key: Some("k".into()), headers: Default::default(), timeout_secs: 30 };
+        let http = reqwest::Client::new();
+        let mut progress = Vec::new();
+        let g = generate_video(&http, &ep, "ltx-2.5", "a red ball", Some(4), Some("768x512"), None, &CancellationToken::new(), &mut |p| progress.push(p))
+            .await
+            .unwrap();
+        assert_eq!(g.media_type, "video/mp4");
+        assert_eq!(g.seconds, Some(4.0));
+        assert_eq!(progress, [None, Some(50.0)]);
+        let (ct, body) = seen.lock().unwrap()[0].clone();
+        assert_eq!(ct, "application/json");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, json!({ "model": "ltx-2.5", "prompt": "a red ball", "seconds": "4", "size": "768x512" }));
+
+        let pic = Reference { name: "cat.png".into(), media_type: "image/png".into(), data: bytes::Bytes::from_static(b"\x89PNG-picture") };
+        generate_video(&http, &ep, "ltx-2.5", "the cat jumps", None, None, Some(&pic), &CancellationToken::new(), &mut |_| {}).await.unwrap();
+        let (ct, body) = seen.lock().unwrap()[1].clone();
+        assert!(ct.starts_with("multipart/form-data; boundary="), "{ct}");
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("name=\"input_reference\"; filename=\"cat.png\""), "{body}");
+        assert!(body.contains("Content-Type: image/png") && body.contains("PNG-picture"), "{body}");
+        assert!(body.contains("name=\"prompt\"\r\n\r\nthe cat jumps") && !body.contains("name=\"seconds\""), "{body}");
+    }
 
     #[test]
     fn video_jobs() {

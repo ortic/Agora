@@ -33,6 +33,7 @@ import {
   TriangleAlert,
   Wrench,
   AudioLines,
+  Film,
   Image as ImageIcon,
   FileDiff,
 } from 'lucide-react'
@@ -1992,7 +1993,10 @@ export function backgroundCommands(parts: Part[]): Map<string, string> {
 function toolSummary(p: ToolPart, commands?: Map<string, string>): { verb: string; what: string; mono: boolean } {
   const i = p.input ?? {}
   const cmd = () => commands?.get(str(i.id)) || str(i.id)
-  if (p.feature === 'generate') return { verb: p.tool === 'generate_audio' ? `Speech by ${p.connector}:` : `Picture by ${p.connector}:`, what: str(i.prompt) || str(i.text), mono: false }
+  if (p.feature === 'generate') {
+    const kind = p.tool === 'generate_audio' ? 'Speech' : p.tool === 'generate_video' ? (str(i.image) ? 'Video from a picture' : 'Video') : 'Picture'
+    return { verb: `${kind} by ${p.connector}:`, what: str(i.prompt) || str(i.text), mono: false }
+  }
   switch (p.feature === 'connector' || p.feature === 'mcp' ? '' : p.tool) {
     case 'run_command': return { verb: 'Run', what: str(i.command), mono: true }
     case 'command_output': return { verb: 'Follow', what: cmd(), mono: true }
@@ -2044,7 +2048,7 @@ function Decide({ id }: { id: string }) {
 
 /** A tool call (on the person's computer through Agora Desktop, or of an MCP server): what it did, and its output when opened. */
 export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<string, string> }) {
-  const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : p.feature === 'generate' ? (p.tool === 'generate_audio' ? AudioLines : ImageIcon) : Plug
+  const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : p.feature === 'generate' ? (p.tool === 'generate_audio' ? AudioLines : p.tool === 'generate_video' ? Film : ImageIcon) : Plug
   const s = toolSummary(p, commands)
   const i = p.input ?? {}
   const builtin = p.feature !== 'connector' && p.feature !== 'mcp' && p.feature !== 'generate'

@@ -182,7 +182,8 @@ pub fn tool_defs(models: &[ModelRow]) -> Vec<ToolDef> {
         let mut props = json!({
             "prompt": { "type": "string", "description": "What the video shows, in detail and in order: subject, action and movement, camera (angle, moves), setting, light, style, sound if any" },
             "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_VIDEO_SECONDS, "description": "How long the video is, in seconds; leave out for the model's default (short clips, about 4 to 10 seconds, work best)" },
-            "size": { "type": "string", "description": "Width x height in pixels, such as 1280x720 (landscape), 720x1280 (portrait) or 768x512; leave out for the model's default" }
+            "size": { "type": "string", "description": "Width x height in pixels, such as 1280x720 (landscape), 720x1280 (portrait) or 768x512; leave out for the model's default. With a starting picture, best the picture's own proportions" },
+            "image": { "type": "string", "description": "A picture of this chat the video starts from (its first frame), for animating it: the file id generate_image or list_chat_files gave, the file name of a picture the user attached, or \"latest\" for the newest picture of the chat. The prompt then says what happens, not what the picture shows" }
         });
         if let Some(p) = model_param(&videos) {
             props["model"] = p;
@@ -195,7 +196,7 @@ pub fn tool_defs(models: &[ModelRow]) -> Vec<ToolDef> {
             name: GENERATE_VIDEO.into(),
             description: format!(
                 "Make a short video clip with a video model ({}). The video is shown to the user in the chat as a player. Use it when the \
-                 user asks for a video, clip or animation. Making one takes a while (often minutes).{about}",
+                 user asks for a video, clip or animation, also of a picture of the chat (image). Making one takes a while (often minutes).{about}",
                 videos.iter().map(|m| m.display_name.as_str()).collect::<Vec<_>>().join(", ")
             ),
             schema: json!({ "type": "object", "properties": props, "required": ["prompt"], "additionalProperties": false }),
@@ -277,6 +278,18 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
         hub.publish(part("error", "", Some(&p)));
         return (p, true);
     }
+    // the picture a video starts from
+    let wanted_picture = call.input["image"].as_str().map(str::trim).filter(|s| !s.is_empty() && what == "video");
+    let reference = match wanted_picture {
+        None => None,
+        Some(w) => match picture(state, job.chat_id, w).await {
+            Ok(r) => Some(r),
+            Err(p) => {
+                hub.publish(part("error", "", Some(&p)));
+                return (p, true);
+            }
+        },
+    };
     hub.publish(part("running", "", None));
     let res = match crate::catalog::endpoint(state, model.provider_id).await {
         Err(e) => Err(format!("the model's provider isn't usable: {e}")),
@@ -298,7 +311,7 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
                         }
                     }
                 };
-                llm::openai::generate_video(&http, &ep, &model.model, text, seconds, size, t.cancel, &mut progress).await
+                llm::openai::generate_video(&http, &ep, &model.model, text, seconds, size, reference.as_ref(), t.cancel, &mut progress).await
             } else {
                 llm::openai::generate_speech(
                     t.http,
@@ -372,8 +385,9 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
                 format!("{} made the picture ({} kB); it is shown to the user.", model.display_name, g.data.len().div_ceil(1000))
             } else if what == "video" {
                 format!(
-                    "{} made the video ({}{} kB of {}); the player is shown to the user. You can't watch it yourself.",
+                    "{} made the video{} ({}{} kB of {}); the player is shown to the user. You can't watch it yourself.",
                     model.display_name,
+                    reference.as_ref().map(|r| format!(" from the picture {}", r.name)).unwrap_or_default(),
                     g.seconds.map(|s| format!("{s} seconds, ")).unwrap_or_default(),
                     g.data.len().div_ceil(1000),
                     g.media_type
@@ -452,6 +466,50 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
     (content, status != "ok")
 }
 
+/// The pictures a video can start from.
+const REFERENCE_TYPES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
+
+/// A picture of the chat, attached or made, by its id, its name or `latest`.
+async fn picture(state: &AppState, chat: Uuid, wanted: &str) -> Result<llm::openai::Reference, String> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT a.id, a.name FROM attachments a JOIN messages m ON m.id = a.message_id
+          WHERE m.chat_id = $1 AND a.media_type = ANY($2) ORDER BY a.created_at DESC, a.id DESC LIMIT 500",
+    )
+    .bind(chat)
+    .bind(&REFERENCE_TYPES[..])
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| format!("The chat's pictures can't be read: {e}"))?;
+    let Some(id) = pick(&rows, wanted) else {
+        return Err(if rows.is_empty() {
+            "This chat has no picture to start the video from (PNG, JPEG or WebP).".into()
+        } else {
+            format!(
+                "This chat has no picture “{wanted}”. Give a file id, an attached picture's name or \"latest\"; its pictures, newest first: {}",
+                rows.iter().take(20).map(|(id, n)| format!("{n} ({id})")).collect::<Vec<_>>().join(", ")
+            )
+        });
+    };
+    let (name, media_type, data): (String, String, Vec<u8>) = sqlx::query_as("SELECT name, media_type, data FROM attachments WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| format!("The picture can't be read: {e}"))?;
+    Ok(llm::openai::Reference { name, media_type, data: data.into() })
+}
+
+/// Which of the chat's pictures (newest first) is meant.
+fn pick(rows: &[(Uuid, String)], wanted: &str) -> Option<Uuid> {
+    let w = wanted.trim();
+    if let Ok(id) = w.parse::<Uuid>() {
+        return rows.iter().find(|r| r.0 == id).map(|r| r.0);
+    }
+    if matches!(w.to_ascii_lowercase().as_str(), "latest" | "last" | "newest") {
+        return rows.first().map(|r| r.0);
+    }
+    rows.iter().find(|r| r.1.eq_ignore_ascii_case(w)).map(|r| r.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,6 +557,19 @@ mod tests {
         let n = note(&[model("a", Some("image")), model("t", Some("audio")), model("v", Some("video"))]);
         assert!(n.contains("pictures (generate_image), speech (generate_audio) and videos (generate_video)"));
         assert!(is_generate(GENERATE_VIDEO));
+        assert!(v[0].schema["properties"].get("image").is_some());
+    }
+
+    #[test]
+    fn picks_the_picture() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let rows = vec![(b, "picture.png".to_string()), (a, "Cat.JPG".to_string())];
+        assert_eq!(pick(&rows, "latest"), Some(b));
+        assert_eq!(pick(&rows, &a.to_string()), Some(a));
+        assert_eq!(pick(&rows, "cat.jpg"), Some(a));
+        assert_eq!(pick(&rows, &Uuid::from_u128(3).to_string()), None);
+        assert_eq!(pick(&rows, "dog.png"), None);
+        assert_eq!(pick(&[], "latest"), None);
         assert_eq!(model("x", Some("image")).unit_price(), 0.04);
     }
 

@@ -823,5 +823,18 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   else the one asked for; audit `generate.video`. The chat model can't watch the result.
 - `/api/attachments/{id}` serves single byte ranges (206, `Accept-Ranges`), which Safari needs for video.
 - Web: video player with download in the chat, "Makes videos" in Admin → Models with default length.
-- Not done: a first frame or reference picture (`input_reference`, multipart), remix, audio models
-  that make music. Not yet tried against the LTX server itself (its OpenAPI doesn't describe bodies).
+- Not done: remix, audio models that make music. Not yet tried against the LTX server itself (its
+  OpenAPI doesn't describe bodies).
+
+## 2026-12-13: videos from a picture
+
+- `generate_video` takes `image`: a picture of the chat (PNG, JPEG, WebP; attached by the user or
+  made with generate_image) by file id, attachment name or `latest`; an unknown one is answered with
+  the chat's pictures. The job is then sent as multipart/form-data with the picture as the file
+  `input_reference` (OpenAI's Videos API), the other fields as text; without one, JSON as before.
+- The chat names such calls "Video from a picture by …" (film icon; video calls were labelled
+  "Picture by" before).
+- Verified: `makes_videos_from_text_and_pictures` runs both requests against an in-process mock
+  Videos API (JSON body, multipart with the file part, progress, download, seconds); picking by
+  id/name/latest. Not tried against the LTX server, and not whether it wants the picture's size to
+  match `size` (OpenAI does).
