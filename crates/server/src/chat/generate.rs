@@ -395,6 +395,9 @@ mod tests {
             provider_kind: "openai".into(),
             provider_name: "p".into(),
             provider_enabled: true,
+            shared: false,
+            provider_online: true,
+            withdrawn: false,
         }
     }
 

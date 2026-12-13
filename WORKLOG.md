@@ -809,3 +809,18 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   incoming mail as the topmost header, which would pass; Gmail, Fastmail, M365 add theirs. Not tried with
   a real provider. A sender in several projects is handled by ordered rules (subject words), not by the
   model choosing the project.
+
+## 2026-12-13: models shared from people's computers (Agora Desktop + Ollama)
+
+- What: a desktop feature `models` ("Share models"). A device that may share announces the models of its
+  Ollama over its WebSocket (`models`); the server keeps a provider per device (kind `openai`, base URL = its
+  own relay route `/api/desktop/relay/{provider}`, a random token as key) and model rows for them. Requests to
+  such a model go down the socket (`llm`) and come back as `llmHead`/`llmChunk`/`llmEnd`; a dropped request
+  sends `cancel`. Models are offered only while the device is connected (`providers.online`) and shares them
+  (`models.withdrawn`); administrators can rename, restrict and disable them like any model. Migration 0022.
+- Verified: unit tests; end to end with a scripted device and with the real `agora-agent serve` against a
+  stand-in for Ollama: a second user sees the models, a chat streams, Stop cancels at Ollama, Ollama stopped
+  or app closed removes the models, server restart marks them offline, grant withdrawn and given back.
+- Not covered / known: an error before the answer starts (Ollama not running) is a 502, which the model
+  client retries (three requests to the device). Admin pages built, not looked at in a browser. Speech
+  settings can still pick a shared provider (no audio routes). Needs a single replica. Not tried with a real Ollama.

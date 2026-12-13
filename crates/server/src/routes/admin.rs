@@ -287,19 +287,23 @@ pub async fn delete_group(State(state): State<AppState>, AdminUser(admin): Admin
 // ---- providers ---------------------------------------------------------------------------
 
 pub async fn list_providers(State(state): State<AppState>, AdminUser(_): AdminUser) -> ApiResult<Json<Value>> {
-    let rows: Vec<(Uuid, String, String, String, Option<String>, Value, bool, i64)> = sqlx::query_as(
-        "SELECT p.id, p.name, p.kind, p.base_url, p.api_key_hint, p.headers, p.enabled, (SELECT count(*) FROM models m WHERE m.provider_id = p.id)
-           FROM providers p ORDER BY p.name",
+    type Row = (Uuid, String, String, String, Option<String>, Value, bool, i64, Option<Uuid>, Option<String>, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT p.id, p.name, p.kind, p.base_url, p.api_key_hint, p.headers, p.enabled, (SELECT count(*) FROM models m WHERE m.provider_id = p.id),
+                p.device_id, d.name, coalesce(u.email, u.name)
+           FROM providers p LEFT JOIN devices d ON d.id = p.device_id LEFT JOIN users u ON u.id = d.user_id ORDER BY p.name",
     )
     .fetch_all(&state.db)
     .await?;
     Ok(Json(json!(
         rows.into_iter()
-            .map(|(id, name, kind, base_url, hint, headers, enabled, models)| json!({
+            .map(|(id, name, kind, base_url, hint, headers, enabled, models, device, device_name, device_user)| json!({
                 "id": id, "name": name, "kind": kind, "baseUrl": base_url, "apiKeyHint": hint,
                 // header names only: values may be secrets
                 "headerNames": headers.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
                 "enabled": enabled, "models": models,
+                // models shared from someone's computer (Agora Desktop): offered while it is connected
+                "device": device.map(|d| json!({ "id": d, "name": device_name, "user": device_user, "online": state.devices.contains_key(&d) })),
             }))
             .collect::<Vec<_>>()
     )))
@@ -380,9 +384,11 @@ pub async fn update_provider(
     Path(id): Path<Uuid>,
     Json(req): Json<ProviderBody>,
 ) -> ApiResult<StatusCode> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM providers WHERE id = $1)").bind(id).fetch_one(&state.db).await?;
-    if !exists {
-        return Err(ApiError::NotFound("provider"));
+    let shared: Option<bool> = sqlx::query_scalar("SELECT device_id IS NOT NULL FROM providers WHERE id = $1").bind(id).fetch_optional(&state.db).await?;
+    let shared = shared.ok_or(ApiError::NotFound("provider"))?;
+    // (the server reaches a device's models through its own relay route, with a token of its own)
+    if shared && (req.base_url.is_some() || req.api_key.is_some() || req.headers.is_some()) {
+        return Err(ApiError::bad("models shared from a computer have no address or key to set"));
     }
     let mut changed = serde_json::Map::new();
     if let Some(n) = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {

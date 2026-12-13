@@ -183,6 +183,11 @@ then *Add models*. Mark it in its description as the model for confidential data
 your network. vLLM (`vllm serve <model>`, base URL `http://host:8000/v1`) is the better choice for
 many concurrent users.
 
+**Ollama on someone's own computer:** people you grant *Share models* (Admin → Desktop) can offer
+models of the Ollama on their computer to everyone, from Agora Desktop. The server needn't reach
+that computer: requests go down the app's connection. Such a model is offered only while the
+computer is on and the app is connected, and other people's messages to it are processed there.
+
 ## Answers from your wiki (WikiCraft)
 
 1. *Administration → Settings → Knowledge sources → Add a WikiCraft wiki*: its address and a line

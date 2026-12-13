@@ -364,6 +364,7 @@ export function DesktopAdmin() {
             ['Agora Desktop', 'Who may sign in with the app at all (nobody at first). Tool calls per answer, seconds a tool may take, sub-agents, slash commands.'],
             ['Code in dev containers', 'Who gets file and command tools. The container images projects may use, the default image, whether containers reach the network, whether the person confirms commands and file changes, how long a command may run.'],
             ['Browser', 'Who gets the browser tools. Allowed and blocked sites. Whether the person confirms clicks and typing.'],
+            ['Share models', 'Who may offer models of the Ollama on their own computer to everyone in Agora. Such a model appears under Models as shared from that computer, and people can choose it only while the computer is on and its app is connected. Other people’s messages to it are processed on that person’s computer. You can rename it, limit it to groups or turn it off like any other model; which models are shared is chosen in the app.'],
             ['Local connectors', 'Programs the app may start, or addresses it may reach, on the computer (Model Context Protocol servers). Which of their tools models get, whether calls are confirmed, and for which groups.'],
           ]}
         />

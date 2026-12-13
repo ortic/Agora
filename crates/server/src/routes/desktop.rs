@@ -2,10 +2,11 @@
 //! about it (features, local connectors, devices, the log of tool calls).
 
 use axum::Json;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use uuid::Uuid;
 use crate::app::{AppState, new_id};
 use crate::audit;
 use crate::auth::{AdminUser, AuditorUser, Client, CurrentUser, MaybeDevice, random_token, token_hash};
-use crate::desktop::{self, Device, Reply};
+use crate::desktop::{self, Device, Relay, Relayed, Reply};
 use crate::error::{ApiError, ApiResult};
 use crate::llm::ToolDef;
 
@@ -236,6 +237,7 @@ async fn revoke(state: &AppState, id: Uuid, owner: Option<Uuid>) -> ApiResult<St
         let _ = dev.tx.send(json!({ "type": "bye", "reason": "This device was signed out." }));
         dev.close();
     }
+    desktop::models_offline(state, id).await;
     Ok(name)
 }
 
@@ -277,6 +279,8 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
     if let Some(old) = state.devices.insert(device_id, dev.clone()) {
         let _ = old.tx.send(json!({ "type": "bye", "reason": "The app connected again from elsewhere." }));
         old.close();
+        // (what the earlier connection shared is offered again when this one announces it)
+        desktop::models_offline(&state, device_id).await;
     }
     tracing::info!(device = %device_id, "desktop app connected");
     let _ = tx.send(json!({ "type": "policy", "policy": policy }));
@@ -326,6 +330,22 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
                 }
                 *dev.tools.lock().expect("device tools") = map;
             }
+            "models" => {
+                if let Err(e) = desktop::share_models(&state, device_id, &dev, &v["models"]).await {
+                    tracing::warn!(device = %device_id, "sharing the device's models failed: {e:#}");
+                }
+            }
+            "llmHead" | "llmChunk" | "llmEnd" => {
+                let Some(id) = v["id"].as_str() else { continue };
+                dev.relayed(
+                    id,
+                    match v["type"].as_str() {
+                        Some("llmHead") => Relayed::Head(v["status"].as_u64().filter(|s| (100..600).contains(s)).unwrap_or(502) as u16),
+                        Some("llmChunk") => Relayed::Chunk(v["data"].as_str().unwrap_or_default().to_string()),
+                        _ => Relayed::End(v["error"].as_str().map(String::from)),
+                    },
+                );
+            }
             "progress" => {
                 if let (Some(id), Some(text)) = (v["id"].as_str(), v["text"].as_str()) {
                     dev.reply(id, Reply::Progress(text.to_string()));
@@ -347,11 +367,102 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
             _ => {}
         }
     }
-    state.devices.remove_if(&device_id, |_, d| d.conn_id == dev.conn_id);
+    if state.devices.remove_if(&device_id, |_, d| d.conn_id == dev.conn_id).is_some() {
+        desktop::models_offline(&state, device_id).await;
+    }
     dev.close();
     writer.abort();
     let _ = sqlx::query("UPDATE devices SET last_seen_at = now() WHERE id = $1").bind(device_id).execute(&state.db).await;
     tracing::info!(device = %device_id, "desktop app disconnected");
+}
+
+// ---- models shared from a device -----------------------------------------------------------
+
+/// The device behind a provider's relay route, when the request carries the provider's token
+/// (which only this server knows: it is the provider's API key). Anything else: 404.
+async fn relay_device(state: &AppState, provider: Uuid, headers: &HeaderMap) -> ApiResult<(Uuid, String)> {
+    let row: Option<(Vec<u8>, Uuid, String)> = sqlx::query_as(
+        "SELECT p.api_key_enc, d.id, d.name FROM providers p JOIN devices d ON d.id = p.device_id WHERE p.id = $1 AND p.api_key_enc IS NOT NULL AND d.revoked_at IS NULL",
+    )
+    .bind(provider)
+    .fetch_optional(&state.db)
+    .await?;
+    let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+    let Some((key, device, name)) = row else {
+        return Err(ApiError::NotFound("provider"));
+    };
+    let key = state.secrets.decrypt(&key).map_err(ApiError::Internal)?;
+    // (hashes of both, compared without stopping at the first difference: no timing hint about the token)
+    let (a, b) = (token_hash(given), token_hash(&key));
+    if a.iter().zip(&b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) != 0 {
+        return Err(ApiError::NotFound("provider"));
+    }
+    Ok((device, name))
+}
+
+fn relay_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": { "message": message.into() } }))).into_response()
+}
+
+/// `GET /api/desktop/relay/{provider}/models`: the models the device shares, as an
+/// OpenAI-compatible service lists them.
+pub async fn relay_models(State(state): State<AppState>, Path(provider): Path<Uuid>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    relay_device(&state, provider, &headers).await?;
+    let rows: Vec<(String, Option<i32>)> = sqlx::query_as("SELECT model, context_window FROM models WHERE provider_id = $1 AND NOT withdrawn ORDER BY model")
+        .bind(provider)
+        .fetch_all(&state.db)
+        .await?;
+    Ok(Json(json!({
+        "object": "list",
+        "data": rows.iter().map(|(m, cw)| json!({ "id": m, "object": "model", "created": 0, "owned_by": "agora-desktop", "context_length": cw })).collect::<Vec<_>>(),
+    })))
+}
+
+/// `POST /api/desktop/relay/{provider}/chat/completions`: a request to a model a device shares.
+/// It goes down the device's connection, and what the Ollama there answers comes back as this
+/// response, piece by piece. Called by this server itself (the provider's base URL points here).
+pub async fn relay_chat(State(state): State<AppState>, Path(provider): Path<Uuid>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let (device, name) = relay_device(&state, provider, &headers).await?;
+    let body: Value = serde_json::from_slice(&body).map_err(|_| ApiError::bad("the request isn't JSON"))?;
+    let absent = || relay_error(StatusCode::SERVICE_UNAVAILABLE, format!("{name} isn't connected"));
+    let Some(dev) = state.devices.get(&device).map(|d| d.clone()) else {
+        return Ok(absent());
+    };
+    let Some(mut relay) = Relay::start(dev, "/chat/completions", body) else {
+        return Ok(absent());
+    };
+    // (when the one who asked goes away, here or later, `relay` is dropped: the device is told to stop)
+    let wait = std::time::Duration::from_secs(state.config.model_timeout_secs.max(10));
+    let status = match tokio::time::timeout(wait, relay.next()).await {
+        Ok(Some(Relayed::Head(status))) => StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+        Ok(Some(Relayed::End(error))) => {
+            return Ok(relay_error(StatusCode::BAD_GATEWAY, error.unwrap_or_else(|| format!("{name} didn't answer the request"))));
+        }
+        Ok(Some(Relayed::Chunk(_))) => return Ok(relay_error(StatusCode::BAD_GATEWAY, format!("{name} answered out of order"))),
+        Ok(None) => return Ok(relay_error(StatusCode::SERVICE_UNAVAILABLE, format!("{name} disconnected"))),
+        Err(_) => return Ok(relay_error(StatusCode::GATEWAY_TIMEOUT, format!("{name} didn't answer in time"))),
+    };
+    let stream = async_stream::stream! {
+        loop {
+            match relay.next().await {
+                Some(Relayed::Chunk(data)) => yield Ok(Bytes::from(data)),
+                Some(Relayed::Head(_)) => {}
+                // (an error after the answer began just ends it: the reader sees it is incomplete)
+                Some(Relayed::End(_)) => break,
+                None => {
+                    yield Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "the device disconnected"));
+                    break;
+                }
+            }
+        }
+    };
+    let content_type = if status.is_success() { "text/event-stream" } else { "application/json" };
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .map_err(|e| ApiError::Internal(e.into()))
 }
 
 // ---- administration ------------------------------------------------------------------------
@@ -370,6 +481,7 @@ pub async fn admin_get(State(state): State<AppState>, AdminUser(_): AdminUser) -
             "code" => serde_json::to_value(desktop::CodeConfig::default())?,
             "browser" => serde_json::to_value(desktop::BrowserConfig::default())?,
             "cloud" => serde_json::to_value(crate::cloud::CloudConfig::default())?,
+            "models" => json!({}),
             _ => serde_json::to_value(desktop::GeneralConfig::default())?,
         };
         if let (Some(f), Some(c)) = (full.as_object_mut(), config.as_object()) {
@@ -416,6 +528,8 @@ pub async fn admin_put_feature(
     // normalised through the typed settings: unknown fields go, wrong types are refused
     let config = match (key.as_str(), req.config.clone().filter(Value::is_object)) {
         (_, None) => None,
+        // (sharing models has no settings besides who may)
+        ("models", Some(_)) => None,
         ("desktop", Some(c)) => {
             let mut c: desktop::GeneralConfig = serde_json::from_value(c)?;
             for cmd in &mut c.commands {

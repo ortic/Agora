@@ -5,7 +5,7 @@ import { ago, api, when, type Device } from '../../api'
 import { Dialog, ErrorText } from '../../ui'
 
 type Access = 'nobody' | 'all' | 'groups'
-type FeatureKey = 'desktop' | 'code' | 'browser'
+type FeatureKey = 'desktop' | 'code' | 'browser' | 'models'
 
 interface Feature {
   access: Access
@@ -75,6 +75,13 @@ export function DesktopAdmin({ admin }: { admin: boolean }) {
             title="Browser automation"
             about="Models open pages, click and type in a browser window of the app (a profile of its own, not the person's browser). Needs Agora Desktop itself granted too."
             feature={d.features.browser}
+            groups={groups.data ?? []}
+          />
+          <FeatureCard
+            k="models"
+            title="Share models"
+            about="People offer models of the Ollama on their computer to everyone in Agora; they answer only while that computer is on and the app is connected. Other people's messages to such a model are processed on that person's computer. Needs Agora Desktop itself granted too."
+            feature={d.features.models}
             groups={groups.data ?? []}
           />
 
@@ -216,7 +223,9 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
             }
           : k === 'code'
             ? { images: lines(f.images), defaultImage: f.defaultImage.trim(), network: f.network, approval: f.approval, commandTimeoutSecs: int(f.commandTimeoutSecs, 300) }
-            : { allowedDomains: lines(f.allowedDomains), blockedDomains: lines(f.blockedDomains), approval: f.approval }
+            : k === 'browser'
+              ? { allowedDomains: lines(f.allowedDomains), blockedDomains: lines(f.blockedDomains), approval: f.approval }
+              : undefined
       return api.put(`/admin/desktop/features/${k}`, { access: f.access, config, groupIds: [...f.groupIds] })
     },
     onSuccess: () => {
