@@ -80,7 +80,7 @@ export function DesktopAdmin({ admin }: { admin: boolean }) {
           <FeatureCard
             k="models"
             title="Share models"
-            about="People offer models of the Ollama on their computer to everyone in Agora; they answer only while that computer is on and the app is connected. Other people's messages to such a model are processed on that person's computer. Needs Agora Desktop itself granted too."
+            about="People offer models of their computer (Ollama, or model servers the app starts) to everyone in Agora; they answer only while that computer is on and the app is connected. Other people's messages to such a model are processed on that person's computer. Needs Agora Desktop itself granted too."
             feature={d.features.models}
             groups={groups.data ?? []}
           />
@@ -193,6 +193,7 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
     commandTimeoutSecs: text(c.commandTimeoutSecs, '300'),
     allowedDomains: list(c.allowedDomains),
     blockedDomains: list(c.blockedDomains),
+    kinds: new Set<string>(Array.isArray(c.kinds) ? (c.kinds as string[]) : []),
   })
   const [dirty, setDirty] = useState(false)
   const set = (patch: Partial<typeof f>) => {
@@ -225,7 +226,9 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
             ? { images: lines(f.images), defaultImage: f.defaultImage.trim(), network: f.network, approval: f.approval, commandTimeoutSecs: int(f.commandTimeoutSecs, 300) }
             : k === 'browser'
               ? { allowedDomains: lines(f.allowedDomains), blockedDomains: lines(f.blockedDomains), approval: f.approval }
-              : undefined
+              : k === 'models'
+                ? { kinds: [...f.kinds] }
+                : undefined
       return api.put(`/admin/desktop/features/${k}`, { access: f.access, config, groupIds: [...f.groupIds] })
     },
     onSuccess: () => {
@@ -257,6 +260,39 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
         groups={groups}
         onChange={(access, groupIds) => set({ access, groupIds })}
       />
+      {f.access !== 'nobody' && k === 'models' && (
+        <div className="field">
+          <span>Kinds of models</span>
+          <label className="check">
+            <input type="checkbox" checked disabled /> Chat models (Ollama, llama-server and other chat servers)
+          </label>
+          {(
+            [
+              ['speech', 'Speech (text to speech)'],
+              ['image', 'Pictures'],
+              ['video', 'Videos'],
+            ] as const
+          ).map(([kind, label]) => (
+            <label key={kind} className="check">
+              <input
+                type="checkbox"
+                checked={f.kinds.has(kind)}
+                onChange={(e) => {
+                  const kinds = new Set(f.kinds)
+                  if (e.target.checked) kinds.add(kind)
+                  else kinds.delete(kind)
+                  set({ kinds })
+                }}
+              />{' '}
+              {label}
+            </label>
+          ))}
+          <div className="hint">
+            Servers the app starts on the person's computer when their model is asked for. Such models are offered as the picture, speech and video tools, like
+            those of other providers.
+          </div>
+        </div>
+      )}
       {f.access !== 'nobody' && k === 'desktop' && (
         <div className="two-col">
           <label className="field">

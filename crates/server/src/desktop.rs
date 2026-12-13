@@ -8,6 +8,8 @@
 //! recorded (`tool_events`, audit log).
 
 use std::collections::HashMap;
+
+use axum::body::Bytes;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -206,6 +208,18 @@ pub struct Policy {
     pub cloud: bool,
     /// May offer models of the Ollama on their computer to everyone in Agora?
     pub share_models: bool,
+    /// Kinds of models they may offer besides chat models (`speech`, `image`, `video`).
+    pub share_kinds: Vec<String>,
+}
+
+/// Kinds of shared models besides chat, as the "models" feature's `kinds` lists them.
+pub const SHARE_KINDS: [&str; 3] = ["speech", "image", "video"];
+
+impl Policy {
+    /// May a model of this kind (`chat`, `speech`, `image`, `video`) be shared?
+    pub fn shares(&self, kind: &str) -> bool {
+        self.share_models && (kind == "chat" || self.share_kinds.iter().any(|k| k == kind))
+    }
 }
 
 /// `$1` = user id, `f` = desktop_features.
@@ -238,6 +252,11 @@ pub async fn policy(state: &AppState, user: Uuid) -> anyhow::Result<Policy> {
         connectors,
         cloud: granted.contains_key("cloud"),
         share_models: granted.contains_key("models"),
+        share_kinds: granted
+            .get("models")
+            .and_then(|c| c["kinds"].as_array())
+            .map(|k| SHARE_KINDS.iter().filter(|s| k.iter().any(|v| v.as_str() == Some(s))).map(|s| s.to_string()).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -602,6 +621,10 @@ pub struct Device {
     pending: Mutex<HashMap<String, mpsc::UnboundedSender<Reply>>>,
     /// requests to models this device shares that it is answering, by request id
     relays: Mutex<HashMap<String, mpsc::UnboundedSender<Relayed>>>,
+    /// the app takes `model_request` (any kind of model, binary answers)
+    pub model_requests: std::sync::atomic::AtomicBool,
+    /// video jobs its models make, by job id → model; lost with the connection
+    pub video_jobs: Mutex<HashMap<String, String>>,
 }
 
 impl Device {
@@ -613,6 +636,8 @@ impl Device {
             tools: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             relays: Mutex::new(HashMap::new()),
+            model_requests: Default::default(),
+            video_jobs: Mutex::new(HashMap::new()),
         })
     }
 
@@ -835,11 +860,26 @@ pub struct SharedModel {
     pub vision: bool,
     pub tools: bool,
     pub reasoning: bool,
+    /// `chat` (an app before kinds says nothing), `speech`, `image` or `video`
+    pub kind: String,
 }
 
 impl Default for SharedModel {
     fn default() -> Self {
-        SharedModel { model: String::new(), context_window: None, vision: false, tools: true, reasoning: false }
+        SharedModel { model: String::new(), context_window: None, vision: false, tools: true, reasoning: false, kind: "chat".into() }
+    }
+}
+
+impl SharedModel {
+    /// The model's capabilities: chat models answer, the others make speech, pictures or videos
+    /// (and are offered as `generate_audio`, `generate_image`, `generate_video`).
+    pub fn capabilities(&self) -> Value {
+        match self.kind.as_str() {
+            "speech" => json!({ "generates": "audio" }),
+            "image" => json!({ "generates": "image" }),
+            "video" => json!({ "generates": "video" }),
+            _ => json!({ "vision": self.vision, "tools": self.tools, "reasoning": self.reasoning }),
+        }
     }
 }
 
@@ -856,7 +896,10 @@ pub fn shared_models(list: &Value) -> Vec<SharedModel> {
         {
             continue;
         }
-        m.context_window = m.context_window.filter(|c| (1..=i32::MAX as i64).contains(c));
+        if m.kind != "chat" && !SHARE_KINDS.contains(&m.kind.as_str()) {
+            continue;
+        }
+        m.context_window = m.context_window.filter(|c| (1..=i32::MAX as i64).contains(c) && m.kind == "chat");
         out.push(m);
         if out.len() == MAX_SHARED_MODELS {
             break;
@@ -891,7 +934,8 @@ pub async fn models_offline(state: &AppState, device: Uuid) {
 /// `withdrawn` otherwise. What an administrator set on a row (name, access, enabled) stays.
 pub async fn share_models(state: &AppState, device_id: Uuid, dev: &Device, list: &Value) -> anyhow::Result<()> {
     // (asked now: an administrator may have withdrawn it since the app connected)
-    if !policy(state, dev.user_id).await?.share_models {
+    let policy = policy(state, dev.user_id).await?;
+    if !policy.share_models {
         models_offline(state, device_id).await;
         return Ok(());
     }
@@ -899,7 +943,8 @@ pub async fn share_models(state: &AppState, device_id: Uuid, dev: &Device, list:
     if !state.devices.get(&device_id).is_some_and(|d| d.conn_id == dev.conn_id) {
         return Ok(());
     }
-    let shared = shared_models(list);
+    // kinds the organization doesn't take are left out, as if they weren't shared
+    let shared: Vec<SharedModel> = shared_models(list).into_iter().filter(|m| policy.shares(&m.kind)).collect();
     let Some((device_name, user_name, user_email)): Option<(String, String, Option<String>)> =
         sqlx::query_as("SELECT d.name, u.name, u.email FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = $1 AND d.revoked_at IS NULL")
             .bind(device_id)
@@ -937,7 +982,7 @@ pub async fn share_models(state: &AppState, device_id: Uuid, dev: &Device, list:
         sqlx::query_as("SELECT id, model, withdrawn FROM models WHERE provider_id = $1").bind(provider).fetch_all(&mut *tx).await?;
     let (mut added, mut removed) = (Vec::new(), Vec::new());
     for m in &shared {
-        let caps = json!({ "vision": m.vision, "tools": m.tools, "reasoning": m.reasoning });
+        let caps = m.capabilities();
         match rows.iter().find(|r| r.1 == m.model) {
             Some((id, _, withdrawn)) => {
                 if *withdrawn {
@@ -1008,7 +1053,12 @@ pub async fn share_models(state: &AppState, device_id: Uuid, dev: &Device, list:
             None,
             "desktop.models_shared",
             Some(("device", device_id.to_string())),
-            json!({ "device": device_name, "models": shared.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), "added": added, "removed": removed }),
+            json!({
+                "device": device_name,
+                "models": shared.iter().map(|m| json!({ "model": m.model, "kind": m.kind })).collect::<Vec<_>>(),
+                "added": added,
+                "removed": removed,
+            }),
         )
         .await;
     }
@@ -1018,12 +1068,29 @@ pub async fn share_models(state: &AppState, device_id: Uuid, dev: &Device, list:
 /// What a device sends about a request to one of its models.
 #[derive(Debug)]
 pub enum Relayed {
-    /// the HTTP status its Ollama answered with
-    Head(u16),
+    /// the model's server is `queued` or `starting` on the device (it may take up to
+    /// `timeout_secs` more before the answer begins), or `running`
+    Status { state: String, timeout_secs: Option<u64> },
+    /// the HTTP status (and content type) the model's server answered with
+    Head { status: u16, content_type: Option<String> },
     /// the next piece of the answer's body
-    Chunk(String),
+    Chunk(Bytes),
     /// the end, with what went wrong if something did
     End(Option<String>),
+}
+
+/// The request paths passed to a device's models (relative to its `/v1`): what the chat,
+/// speech, picture and video code of this server asks an OpenAI-compatible service for. The
+/// app checks again, per kind of model.
+pub fn relay_path_allowed(method: &str, path: &str) -> bool {
+    let id = |s: &str| !s.is_empty() && s.len() <= 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match (method, seg.as_slice()) {
+        ("POST", ["chat", "completions"] | ["audio", "speech"] | ["images", "generations"] | ["videos"]) => true,
+        ("GET", ["audio", "voices"]) => true,
+        ("GET", ["videos", job] | ["videos", job, "content"]) => id(job),
+        _ => false,
+    }
 }
 
 /// A request to a shared model while its device answers it. Dropped (the answer is complete, the
@@ -1033,18 +1100,46 @@ pub struct Relay {
     id: String,
     rx: mpsc::UnboundedReceiver<Relayed>,
     finished: bool,
+    /// sent as `model_request` (else as Ollama's `llm`)
+    generic: bool,
 }
 
 impl Relay {
-    /// Sends `body` (an OpenAI-style request for `path`) to the device.
-    pub fn start(dev: Arc<Device>, path: &str, body: Value) -> Option<Relay> {
+    /// Sends a request for `model` to the device: `body` with its `content_type`, for `method`
+    /// and `path` (one [`relay_path_allowed`] takes). An app before `model_request` gets chat
+    /// completions only.
+    pub fn start(dev: Arc<Device>, model: &str, method: &str, path: &str, content_type: Option<&str>, body: Bytes) -> Result<Relay, String> {
+        let generic = dev.model_requests.load(std::sync::atomic::Ordering::SeqCst);
+        let msg = if generic {
+            let json_body = content_type.is_none_or(|t| t.starts_with("application/json")) && !body.is_empty();
+            let mut msg = json!({
+                "type": "model_request",
+                "model": model,
+                "method": method,
+                "path": path,
+                "headers": { "content-type": content_type.unwrap_or("application/json") },
+            });
+            match serde_json::from_slice::<Value>(&body) {
+                Ok(v) if json_body => msg["body"] = v,
+                _ if body.is_empty() => {}
+                _ => msg["body_base64"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &body)),
+            }
+            msg
+        } else if method == "POST" && path == "/chat/completions" {
+            let body: Value = serde_json::from_slice(&body).map_err(|_| "the request isn't JSON".to_string())?;
+            json!({ "type": "llm", "path": path, "body": body })
+        } else {
+            return Err("this computer's Agora Desktop answers chat models only: it needs a newer version".into());
+        };
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::unbounded_channel();
         dev.relays.lock().expect("relays").insert(id.clone(), tx);
-        let relay = Relay { dev, id, rx, finished: false };
+        let relay = Relay { dev, id, rx, finished: false, generic };
+        let mut msg = msg;
+        msg[if generic { "request_id" } else { "id" }] = json!(relay.id);
         // (a failed send drops `relay`, which tidies up)
-        relay.dev.tx.send(json!({ "type": "llm", "id": relay.id, "path": path, "body": body })).ok()?;
-        Some(relay)
+        relay.dev.tx.send(msg).map_err(|_| "the device disconnected".to_string())?;
+        Ok(relay)
     }
 
     /// The device's next message; `None` when it disconnected.
@@ -1052,7 +1147,7 @@ impl Relay {
         let msg = self.rx.recv().await;
         // (after `[DONE]` the reader has all it wants and may go before the device's end arrives:
         // nothing is left to stop then)
-        if matches!(&msg, Some(Relayed::End(_))) || matches!(&msg, Some(Relayed::Chunk(c)) if c.contains("data: [DONE]")) {
+        if matches!(&msg, Some(Relayed::End(_))) || matches!(&msg, Some(Relayed::Chunk(c)) if c.windows(12).any(|w| w == b"data: [DONE]")) {
             self.finished = true;
         }
         msg
@@ -1063,9 +1158,33 @@ impl Drop for Relay {
     fn drop(&mut self) {
         self.dev.relays.lock().expect("relays").remove(&self.id);
         if !self.finished {
-            let _ = self.dev.tx.send(json!({ "type": "cancel", "id": self.id }));
+            let _ = self.dev.tx.send(if self.generic {
+                json!({ "type": "model_cancel", "request_id": self.id })
+            } else {
+                json!({ "type": "cancel", "id": self.id })
+            });
         }
     }
+}
+
+/// A binary frame of `model_response_chunk`: the request id's length (one byte), the id, the data.
+pub fn chunk_frame(frame: &[u8]) -> Option<(&str, Bytes)> {
+    let (&len, rest) = frame.split_first()?;
+    let id = std::str::from_utf8(rest.get(..len as usize)?).ok()?;
+    Some((id, Bytes::copy_from_slice(&rest[len as usize..])))
+}
+
+/// The `model` field of a request body: JSON, or a multipart form (a video from a picture).
+pub fn requested_model(content_type: Option<&str>, body: &[u8]) -> Option<String> {
+    if let Some(boundary) = content_type.filter(|t| t.starts_with("multipart/form-data")).and_then(|t| t.split("boundary=").nth(1)) {
+        let boundary = format!("--{}", boundary.trim_matches('"'));
+        let text = String::from_utf8_lossy(body);
+        return text.split(boundary.as_str()).find_map(|part| {
+            let (head, value) = part.split_once("\r\n\r\n")?;
+            head.contains("name=\"model\"").then(|| value.trim_end_matches("\r\n").trim().to_string())
+        });
+    }
+    serde_json::from_slice::<Value>(body).ok()?["model"].as_str().map(String::from)
 }
 
 /// Sends every connected device its current policy (after an administrator changed it), and
@@ -1144,11 +1263,43 @@ mod tests {
         ]);
         let got = shared_models(&list);
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0], SharedModel { model: "llama3.3:70b".into(), context_window: Some(131072), vision: false, tools: true, reasoning: false });
-        assert_eq!(got[1], SharedModel { model: "qwen3".into(), context_window: None, vision: true, tools: true, reasoning: false });
+        assert_eq!(
+            got[0],
+            SharedModel { model: "llama3.3:70b".into(), context_window: Some(131072), vision: false, tools: true, reasoning: false, kind: "chat".into() }
+        );
+        assert_eq!(got[1], SharedModel { model: "qwen3".into(), context_window: None, vision: true, tools: true, reasoning: false, kind: "chat".into() });
         let many = Value::Array((0..80).map(|i| json!({ "model": format!("m{i}") })).collect());
         assert_eq!(shared_models(&many).len(), MAX_SHARED_MODELS);
         assert!(shared_models(&json!({ "not": "a list" })).is_empty());
+        // kinds: speech, image and video models make things; unknown kinds are left out
+        let kinds = shared_models(&json!([
+            { "model": "qwen3-tts", "kind": "speech", "state": "stopped", "contextWindow": 5 },
+            { "model": "z-image", "kind": "image" },
+            { "model": "x", "kind": "embeddings" },
+        ]));
+        assert_eq!(kinds.len(), 2);
+        assert_eq!(kinds[0].capabilities(), json!({ "generates": "audio" }));
+        assert_eq!(kinds[0].context_window, None);
+        assert_eq!(kinds[1].capabilities(), json!({ "generates": "image" }));
+        let p = Policy { share_models: true, share_kinds: vec!["speech".into()], ..Default::default() };
+        assert!(p.shares("chat") && p.shares("speech") && !p.shares("video"));
+        assert!(!Policy::default().shares("chat"));
+    }
+
+    #[test]
+    fn relay_paths_and_frames() {
+        assert!(relay_path_allowed("POST", "/chat/completions"));
+        assert!(relay_path_allowed("POST", "/audio/speech"));
+        assert!(relay_path_allowed("GET", "/videos/video_1/content"));
+        assert!(!relay_path_allowed("GET", "/videos/../x"));
+        assert!(!relay_path_allowed("POST", "/embeddings"));
+        assert!(!relay_path_allowed("GET", "/chat/completions"));
+        let (id, data) = chunk_frame(b"\x02r1ID3abc").unwrap();
+        assert_eq!((id, &data[..]), ("r1", &b"ID3abc"[..]));
+        assert!(chunk_frame(b"\x09r1").is_none());
+        assert_eq!(requested_model(Some("application/json"), br#"{"model":"ltx-2.5","prompt":"a cat"}"#).as_deref(), Some("ltx-2.5"));
+        let form = b"--XY\r\ncontent-disposition: form-data; name=\"prompt\"\r\n\r\na cat\r\n--XY\r\ncontent-disposition: form-data; name=\"model\"\r\n\r\nltx-2.5\r\n--XY--\r\n";
+        assert_eq!(requested_model(Some("multipart/form-data; boundary=XY"), form).as_deref(), Some("ltx-2.5"));
     }
 
     #[tokio::test]
@@ -1156,28 +1307,42 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let dev = Device::new(Uuid::new_v4(), tx);
         // an answer that completes: nothing is cancelled
-        let mut r = Relay::start(dev.clone(), "/chat/completions", json!({ "model": "m" })).unwrap();
+        let chat = |dev: &Arc<Device>| Relay::start(dev.clone(), "m", "POST", "/chat/completions", None, Bytes::from_static(br#"{"model":"m"}"#));
+        // an app before `model_request` gets chat completions only
+        assert!(Relay::start(dev.clone(), "t", "POST", "/audio/speech", None, Bytes::new()).is_err());
+        let mut r = chat(&dev).unwrap();
         let sent = rx.recv().await.unwrap();
         assert_eq!(sent["type"], "llm");
         assert_eq!(sent["path"], "/chat/completions");
         assert_eq!(sent["body"]["model"], "m");
         let id = sent["id"].as_str().unwrap().to_string();
-        dev.relayed(&id, Relayed::Head(200));
-        dev.relayed(&id, Relayed::Chunk("data: x\n\n".into()));
+        dev.relayed(&id, Relayed::Head { status: 200, content_type: None });
+        dev.relayed(&id, Relayed::Chunk(Bytes::from_static(b"data: x\n\n")));
         dev.relayed(&id, Relayed::End(None));
-        assert!(matches!(r.next().await, Some(Relayed::Head(200))));
-        assert!(matches!(r.next().await, Some(Relayed::Chunk(c)) if c == "data: x\n\n"));
+        assert!(matches!(r.next().await, Some(Relayed::Head { status: 200, .. })));
+        assert!(matches!(r.next().await, Some(Relayed::Chunk(c)) if &c[..] == b"data: x\n\n"));
         assert!(matches!(r.next().await, Some(Relayed::End(None))));
         drop(r);
         assert!(rx.try_recv().is_err());
         // the one who asked goes away: the device is told to stop
-        let r = Relay::start(dev.clone(), "/chat/completions", json!({})).unwrap();
+        let r = chat(&dev).unwrap();
         let id = rx.recv().await.unwrap()["id"].as_str().unwrap().to_string();
         drop(r);
         assert_eq!(rx.recv().await.unwrap(), json!({ "type": "cancel", "id": id }));
         assert!(dev.relays.lock().unwrap().is_empty());
+        // a newer app: any kind, as `model_request`; JSON bodies as they are, others in base64
+        dev.model_requests.store(true, std::sync::atomic::Ordering::SeqCst);
+        let r = Relay::start(dev.clone(), "qwen3-tts", "POST", "/audio/speech", Some("application/json"), Bytes::from_static(br#"{"input":"Hoi"}"#)).unwrap();
+        let sent = rx.recv().await.unwrap();
+        assert_eq!((sent["type"].as_str(), sent["model"].as_str(), sent["method"].as_str()), (Some("model_request"), Some("qwen3-tts"), Some("POST")));
+        assert_eq!(sent["body"], json!({ "input": "Hoi" }));
+        let id = sent["request_id"].as_str().unwrap().to_string();
+        drop(r);
+        assert_eq!(rx.recv().await.unwrap(), json!({ "type": "model_cancel", "request_id": id }));
+        Relay::start(dev.clone(), "ltx", "POST", "/videos", Some("multipart/form-data; boundary=x"), Bytes::from_static(b"\x00\x01")).unwrap();
+        assert_eq!(rx.recv().await.unwrap()["body_base64"], "AAE=");
         // the device goes away: the answer ends
-        let mut r = Relay::start(dev.clone(), "/chat/completions", json!({})).unwrap();
+        let mut r = chat(&dev).unwrap();
         dev.close();
         assert!(r.next().await.is_none());
     }

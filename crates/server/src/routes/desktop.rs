@@ -304,6 +304,13 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
         };
         let text = match msg {
             Some(Ok(Message::Text(t))) => t,
+            // a piece of a model's answer
+            Some(Ok(Message::Binary(b))) => {
+                if let Some((id, data)) = desktop::chunk_frame(&b) {
+                    dev.relayed(id, Relayed::Chunk(data));
+                }
+                continue;
+            }
             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
             Some(Ok(_)) => continue,
         };
@@ -331,6 +338,10 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
                 *dev.tools.lock().expect("device tools") = map;
             }
             "models" => {
+                // (an app that sends kinds and states takes `model_request`)
+                if v["modelRequests"].as_bool() == Some(true) {
+                    dev.model_requests.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 if let Err(e) = desktop::share_models(&state, device_id, &dev, &v["models"]).await {
                     tracing::warn!(device = %device_id, "sharing the device's models failed: {e:#}");
                 }
@@ -340,9 +351,29 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
                 dev.relayed(
                     id,
                     match v["type"].as_str() {
-                        Some("llmHead") => Relayed::Head(v["status"].as_u64().filter(|s| (100..600).contains(s)).unwrap_or(502) as u16),
-                        Some("llmChunk") => Relayed::Chunk(v["data"].as_str().unwrap_or_default().to_string()),
+                        Some("llmHead") => {
+                            Relayed::Head { status: v["status"].as_u64().filter(|s| (100..600).contains(s)).unwrap_or(502) as u16, content_type: None }
+                        }
+                        Some("llmChunk") => Relayed::Chunk(Bytes::from(v["data"].as_str().unwrap_or_default().to_string())),
                         _ => Relayed::End(v["error"].as_str().map(String::from)),
+                    },
+                );
+            }
+            "model_status" | "model_response_head" | "model_response_end" | "model_error" => {
+                let Some(id) = v["request_id"].as_str() else { continue };
+                dev.relayed(
+                    id,
+                    match v["type"].as_str() {
+                        Some("model_status") => Relayed::Status {
+                            state: v["state"].as_str().unwrap_or_default().chars().take(20).collect(),
+                            timeout_secs: v["timeoutSeconds"].as_u64().map(|t| t.min(3600)),
+                        },
+                        Some("model_response_head") => Relayed::Head {
+                            status: v["status"].as_u64().filter(|s| (100..600).contains(s)).unwrap_or(502) as u16,
+                            content_type: v["headers"]["content-type"].as_str().filter(|t| t.len() < 200 && t.is_ascii()).map(String::from),
+                        },
+                        Some("model_response_end") => Relayed::End(None),
+                        _ => Relayed::End(Some(v["message"].as_str().unwrap_or("the model failed").chars().take(4000).collect())),
                     },
                 );
             }
@@ -418,37 +449,104 @@ pub async fn relay_models(State(state): State<AppState>, Path(provider): Path<Uu
     })))
 }
 
-/// `POST /api/desktop/relay/{provider}/chat/completions`: a request to a model a device shares.
-/// It goes down the device's connection, and what the Ollama there answers comes back as this
-/// response, piece by piece. Called by this server itself (the provider's base URL points here).
-pub async fn relay_chat(State(state): State<AppState>, Path(provider): Path<Uuid>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+/// `GET|POST /api/desktop/relay/{provider}/{path}`: a request to a model a device shares (chat
+/// completions, speech, pictures, videos). It goes down the device's connection, and what the
+/// model's server there answers comes back as this response, piece by piece. Called by this
+/// server itself (the provider's base URL points here).
+pub async fn relay_request(
+    State(state): State<AppState>,
+    Path((provider, path)): Path<(Uuid, String)>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
     let (device, name) = relay_device(&state, provider, &headers).await?;
-    let body: Value = serde_json::from_slice(&body).map_err(|_| ApiError::bad("the request isn't JSON"))?;
+    let path = format!("/{path}");
+    let method = method.as_str().to_string();
+    if !desktop::relay_path_allowed(&method, &path) {
+        return Ok(relay_error(StatusCode::NOT_FOUND, format!("{method} {path} isn't passed to shared models")));
+    }
     let absent = || relay_error(StatusCode::SERVICE_UNAVAILABLE, format!("{name} isn't connected"));
     let Some(dev) = state.devices.get(&device).map(|d| d.clone()) else {
         return Ok(absent());
     };
-    let Some(mut relay) = Relay::start(dev, "/chat/completions", body) else {
-        return Ok(absent());
+    let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(String::from);
+    // a video job is asked about by its id: the model is the one that made it on this connection
+    let job = path.strip_prefix("/videos/").map(|rest| rest.split('/').next().unwrap_or_default().to_string());
+    let model = match &job {
+        Some(job) => match dev.video_jobs.lock().expect("video jobs").get(job).cloned() {
+            Some(m) => m,
+            None => return Ok(relay_error(StatusCode::NOT_FOUND, format!("the video was lost: {name} disconnected while it was being made"))),
+        },
+        None if method == "GET" => {
+            // (the voices of a speech model: the device knows which one only when it shares one)
+            return Ok(relay_error(StatusCode::NOT_FOUND, "name the model"));
+        }
+        None => match desktop::requested_model(content_type.as_deref(), &body) {
+            Some(m) => m,
+            None => return Ok(relay_error(StatusCode::BAD_REQUEST, "the request names no model")),
+        },
+    };
+    tracing::info!(device = %device, model = %model, path = %path, "request to a shared model");
+    let mut relay = match Relay::start(dev.clone(), &model, &method, &path, content_type.as_deref(), body) {
+        Ok(r) => r,
+        Err(e) => return Ok(relay_error(StatusCode::SERVICE_UNAVAILABLE, e)),
     };
     // (when the one who asked goes away, here or later, `relay` is dropped: the device is told to stop)
-    let wait = std::time::Duration::from_secs(state.config.model_timeout_secs.max(10));
-    let status = match tokio::time::timeout(wait, relay.next()).await {
-        Ok(Some(Relayed::Head(status))) => StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-        Ok(Some(Relayed::End(error))) => {
-            return Ok(relay_error(StatusCode::BAD_GATEWAY, error.unwrap_or_else(|| format!("{name} didn't answer the request"))));
+    let normal = std::time::Duration::from_secs(state.config.model_timeout_secs.max(10));
+    let mut deadline = tokio::time::Instant::now() + normal;
+    let (status, content_type) = loop {
+        match tokio::time::timeout_at(deadline, relay.next()).await {
+            // the model's server is started (or waits for room): its start may take long
+            Ok(Some(Relayed::Status { state: s, timeout_secs })) => {
+                if s == "queued" || s == "starting" {
+                    deadline = tokio::time::Instant::now() + normal + std::time::Duration::from_secs(timeout_secs.unwrap_or(600));
+                    tracing::info!(device = %device, model = %model, "shared model {s}");
+                }
+            }
+            Ok(Some(Relayed::Head { status, content_type })) => break (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), content_type),
+            Ok(Some(Relayed::End(error))) => {
+                return Ok(relay_error(StatusCode::BAD_GATEWAY, error.unwrap_or_else(|| format!("{name} didn't answer the request"))));
+            }
+            Ok(Some(Relayed::Chunk(_))) => return Ok(relay_error(StatusCode::BAD_GATEWAY, format!("{name} answered out of order"))),
+            Ok(None) => return Ok(relay_error(StatusCode::SERVICE_UNAVAILABLE, format!("{name} disconnected"))),
+            Err(_) => return Ok(relay_error(StatusCode::GATEWAY_TIMEOUT, format!("{name} didn't answer in time"))),
         }
-        Ok(Some(Relayed::Chunk(_))) => return Ok(relay_error(StatusCode::BAD_GATEWAY, format!("{name} answered out of order"))),
-        Ok(None) => return Ok(relay_error(StatusCode::SERVICE_UNAVAILABLE, format!("{name} disconnected"))),
-        Err(_) => return Ok(relay_error(StatusCode::GATEWAY_TIMEOUT, format!("{name} didn't answer in time"))),
     };
+    let content_type = content_type.unwrap_or_else(|| if status.is_success() { "text/event-stream".into() } else { "application/json".into() });
+    // a new video job: its id is kept, so it can be asked about through this device
+    if method == "POST" && path == "/videos" && status.is_success() {
+        let mut body = Vec::new();
+        loop {
+            match relay.next().await {
+                Some(Relayed::Chunk(d)) if body.len() + d.len() <= 1 << 20 => body.extend_from_slice(&d),
+                Some(Relayed::Chunk(_)) => return Ok(relay_error(StatusCode::BAD_GATEWAY, "the video job's answer is too long")),
+                Some(Relayed::End(None)) => break,
+                Some(Relayed::End(Some(e))) => return Ok(relay_error(StatusCode::BAD_GATEWAY, e)),
+                Some(_) => {}
+                None => return Ok(relay_error(StatusCode::SERVICE_UNAVAILABLE, format!("{name} disconnected"))),
+            }
+        }
+        if let Some(id) = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["id"].as_str().map(String::from)) {
+            let mut jobs = dev.video_jobs.lock().expect("video jobs");
+            if jobs.len() > 1000 {
+                jobs.clear();
+            }
+            jobs.insert(id, model);
+        }
+        return Response::builder().status(status).header(header::CONTENT_TYPE, content_type).body(Body::from(body)).map_err(|e| ApiError::Internal(e.into()));
+    }
     let stream = async_stream::stream! {
         loop {
             match relay.next().await {
-                Some(Relayed::Chunk(data)) => yield Ok(Bytes::from(data)),
-                Some(Relayed::Head(_)) => {}
+                Some(Relayed::Chunk(data)) => yield Ok(data),
+                Some(Relayed::Head { .. } | Relayed::Status { .. }) => {}
                 // (an error after the answer began just ends it: the reader sees it is incomplete)
-                Some(Relayed::End(_)) => break,
+                Some(Relayed::End(None)) => break,
+                Some(Relayed::End(Some(e))) => {
+                    yield Err(std::io::Error::other(e));
+                    break;
+                }
                 None => {
                     yield Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "the device disconnected"));
                     break;
@@ -456,7 +554,6 @@ pub async fn relay_chat(State(state): State<AppState>, Path(provider): Path<Uuid
             }
         }
     };
-    let content_type = if status.is_success() { "text/event-stream" } else { "application/json" };
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
@@ -481,7 +578,7 @@ pub async fn admin_get(State(state): State<AppState>, AdminUser(_): AdminUser) -
             "code" => serde_json::to_value(desktop::CodeConfig::default())?,
             "browser" => serde_json::to_value(desktop::BrowserConfig::default())?,
             "cloud" => serde_json::to_value(crate::cloud::CloudConfig::default())?,
-            "models" => json!({}),
+            "models" => json!({ "kinds": [] }),
             _ => serde_json::to_value(desktop::GeneralConfig::default())?,
         };
         if let (Some(f), Some(c)) = (full.as_object_mut(), config.as_object()) {
@@ -528,8 +625,12 @@ pub async fn admin_put_feature(
     // normalised through the typed settings: unknown fields go, wrong types are refused
     let config = match (key.as_str(), req.config.clone().filter(Value::is_object)) {
         (_, None) => None,
-        // (sharing models has no settings besides who may)
-        ("models", Some(_)) => None,
+        // which kinds besides chat models may be shared
+        ("models", Some(c)) => {
+            let kinds: Vec<&str> =
+                desktop::SHARE_KINDS.iter().copied().filter(|k| c["kinds"].as_array().is_some_and(|l| l.iter().any(|v| v.as_str() == Some(k)))).collect();
+            Some(json!({ "kinds": kinds }))
+        }
         ("desktop", Some(c)) => {
             let mut c: desktop::GeneralConfig = serde_json::from_value(c)?;
             for cmd in &mut c.commands {
