@@ -83,3 +83,6 @@
 - Mail rules check (2026-12-10): /tmp/rules (setup.sh on a fresh DB, send.py mails signed with an
   `Authentication-Results` header, llm.py mock on 18830 replying by `mail_compose` to "I allow" mail), server 8794,
   pg `agora-rules-pg` on 55447, GreenMail as above; /tmp/pw/rules.mjs screenshots the listener dialog.
+- Desktop local model servers (2026-12-13): branch `desktop-local-servers` (worktree `.worktrees/local-servers`).
+  The shared target dir is rebuilt by other sessions: check a copied binary has your change (`grep -c <new string>`).
+  E2E: /home/agora/shared-models-test/local-servers-e2e.sh (server on 8799 runs that worktree's build now).
