@@ -1,7 +1,8 @@
 # Agora
 
 An internal AI platform for your organization: everyone chats with the models the organization
-allows (Claude, any OpenAI-compatible service, models running on your own hardware), answers can
+allows (Claude, any OpenAI-compatible service, models running on your own hardware, even local
+llama.cpp or Ollama models that people share from their own computers), answers can
 draw on your internal wiki and your services' tools, models can work on code in a virtual machine
 on the server (or on people's computers), and the organization stays in control: who used what, what it cost,
 what was searched on the web, and a tamper-evident audit trail of all of it.
@@ -42,6 +43,7 @@ when they roll such a tool out.
 - **Claude** through the Anthropic Messages API: adaptive thinking, effort levels, prompt caching, server-side fallback on declined requests, Claude's own web search
 - **Claude Code** (`claude -p` on the server) as a model, with Agora's tools only (also in cloud environments); images and PDFs too
 - **Any OpenAI-compatible API**: OpenAI, DeepSeek, Azure-style gateways, LiteLLM, OpenRouter, and models in your own network: **Ollama, vLLM, llama.cpp, LM Studio, LocalAI**
+- **Models shared from people's computers** through Agora Desktop, which starts `llama-server`, Ollama or other local model servers on demand (see below)
 - Model discovery (`/models`), list prices for Claude filled in automatically, your own prices for the rest
 - Access per model: everyone, or selected groups; per-model instructions, default effort, temperature
 
@@ -93,6 +95,7 @@ when they roll such a tool out.
 
 **On people's computers (Agora Desktop)**
 - [Agora Desktop](https://github.com/ortic/AgoraDesktop) is a client of this server: models work on **code in dev containers**, drive **a browser**, and use **local connectors** (MCP servers) on the person's computer
+- **Local models for everyone**: the app starts model servers on the person's computer when their model is asked for (**llama-server** / llama.cpp, Ollama, or servers for speech, pictures and video) and stops them when idle, within a GPU memory budget; people allowed to *Share models* offer them to the whole organization. Requests go down the app's connection (the server needn't reach the computer); access, budgets, usage and audit apply as for any model
 - **Nothing is available until an administrator grants it**: the app itself, code, the browser and each connector, to everyone or to groups; allowed container images, allowed and blocked sites, and whether the person confirms each change
 - **Long work** (also in cloud environments): no limit on tool calls unless you set one, a time limit per answer, and a model can hand parts of the work to **sub-agents** with a context of their own (admins can turn that off), calls that only read run at the same time, and a conversation that outgrows the model's context window is **summarized** and goes on; a project's `AGENTS.md` or `CLAUDE.md` and its notes in `.agora/memory.md` are given to the model
 - **Slash commands** for the app are defined by administrators (`/name` stands for a prompt); commands from people's own files can be turned off
@@ -183,10 +186,18 @@ then *Add models*. Mark it in its description as the model for confidential data
 your network. vLLM (`vllm serve <model>`, base URL `http://host:8000/v1`) is the better choice for
 many concurrent users.
 
-**Ollama on someone's own computer:** people you grant *Share models* (Admin → Desktop) can offer
-models of the Ollama on their computer to everyone, from Agora Desktop. The server needn't reach
-that computer: requests go down the app's connection. Such a model is offered only while the
-computer is on and the app is connected, and other people's messages to it are processed there.
+**Models on someone's own computer (Agora Desktop):** people you grant *Share models* (Admin →
+Desktop) can offer the models of their computer to everyone: those of its Ollama, and **local model
+servers** the app runs itself, such as `llama-server` (llama.cpp) for a GGUF chat model or a Python
+server for speech, pictures or video (which kinds besides chat may be shared is ticked under *Share
+models*). The app starts such a server when its model is asked for, waits until it has loaded, and
+stops it after it was idle; servers that don't fit its GPU memory budget together take turns. The
+server needn't reach that computer: requests go down the app's WebSocket and the answers come
+back the same way. Shared models are ordinary models in Admin → Models (rename, restrict to groups,
+disable, set prices); speech, picture and video ones become the `generate_audio`, `generate_image`
+and `generate_video` tools. Such a model is offered only while the computer is on and the app is
+connected, and other people's messages to it are processed there. How to set up the servers on the
+computer: [AgoraDesktop's README](https://github.com/ortic/AgoraDesktop#local-model-servers).
 
 ## Answers from your wiki (WikiCraft)
 
@@ -368,6 +379,7 @@ Under *Administration → Desktop*:
 | **Code in dev containers** | who gets file and command tools; the container images projects may use, the default image, network access of containers, whether the person confirms commands and file changes |
 | **Browser** | who gets the browser tools; allowed and blocked sites; whether the person confirms clicks and typing |
 | **Local connectors** | MCP servers the app may start (`command`, arguments, environment) or reach (URL) on the computer; which of their tools models get; for whom |
+| **Share models** | who may offer the models of their computer (Ollama, and local model servers the app starts, e.g. `llama-server`) to everyone; which kinds besides chat (speech, pictures, video). Requests are relayed through `/api/desktop/relay/…` |
 | **Devices** | signed-in computers, with a sign-out |
 | **Tool activity** | every call a model made on someone's computer |
 

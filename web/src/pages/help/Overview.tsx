@@ -39,7 +39,7 @@ export function Chart() {
       <svg viewBox="0 0 1000 716" className="chart" role="img" aria-labelledby="chart-title chart-desc">
         <title id="chart-title">How Agora fits together</title>
         <desc id="chart-desc">
-          People use Agora in a web browser, through the Agora Desktop app or from other programs. All of them talk to the Agora server, which stores everything in PostgreSQL, can run virtual machines for people to work in (a cloud environment) where models work on code, and sends conversations to models: Claude at Anthropic through the API or through Claude Code, Ollama or vLLM on the same server or on another machine, or other hosted services. The server can also use an identity provider, a web search engine and a wiki.
+          People use Agora in a web browser, through the Agora Desktop app or from other programs. All of them talk to the Agora server, which stores everything in PostgreSQL, can run virtual machines for people to work in (a cloud environment) where models work on code, and sends conversations to models: Claude at Anthropic through the API or through Claude Code, Ollama or vLLM on the same server or on another machine, or other hosted services. Agora Desktop can also start model servers on a person's computer (llama-server, Ollama, speech, picture and video servers) and share them: the server relays other people's requests to them through the app. The server can also use an identity provider, a web search engine and a wiki.
         </desc>
         <defs>
           <marker id="chart-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -53,18 +53,19 @@ export function Chart() {
 
         {/* people */}
         <Box x={26} y={62} w={268} h={52} title="Web browser" sub="chats, administration, help" />
-        <Box x={26} y={130} w={268} h={226} title="Agora Desktop" sub="the app on a person's computer" />
+        <Box x={26} y={130} w={268} h={278} title="Agora Desktop" sub="the app on a person's computer" />
         <Box x={40} y={184} w={240} h={46} title="Dev container" sub="the project's code and commands" tone="inside" />
-        <Box x={40} y={236} w={240} h={46} title="Browser window" sub="with a profile of its own" tone="inside" />
-        <Box x={40} y={288} w={240} h={46} title="Local connectors" sub="MCP servers for local apps" tone="inside" />
-        <text x={40} y={349} className="chart-sub">also without a window: agora-agent</text>
-        <Box x={26} y={372} w={268} h={52} title="Other programs" sub="editors and scripts, OpenAI-style API" />
-        <Box x={26} y={472} w={268} h={52} title="Apps made in a cloud environment" sub="in a browser or a database tool" />
+        <Box x={40} y={236} w={240} h={46} title="Local models, shared" sub="llama-server, Ollama, … on demand" tone="inside" />
+        <Box x={40} y={288} w={240} h={46} title="Browser window" sub="with a profile of its own" tone="inside" />
+        <Box x={40} y={340} w={240} h={46} title="Local connectors" sub="MCP servers for local apps" tone="inside" />
+        <text x={40} y={401} className="chart-sub">also without a window: agora-agent</text>
+        <Box x={26} y={424} w={268} h={52} title="Other programs" sub="editors and scripts, OpenAI-style API" />
+        <Box x={26} y={492} w={268} h={52} title="Apps made in a cloud environment" sub="in a browser or a database tool" />
 
         {/* the server */}
         <rect x={376} y={62} width={248} height={294} rx={8} className="chart-box core" />
         <text x={388} y={84} className="chart-title">Agora</text>
-        {['chats and the tool loop', 'who may use which model', 'budgets and usage', 'audit log', 'sign-in'].map((line, i) => (
+        {['chats and the tool loop', 'who may use which model', 'budgets and usage', 'audit log', 'sign-in', "relays requests to shared models"].map((line, i) => (
           <text key={line} x={388} y={110 + i * 20} className="chart-sub">· {line}</text>
         ))}
         <Box x={390} y={296} w={220} h={48} title="Claude Code (claude -p)" sub="optional: its own agent loop" />
@@ -82,13 +83,15 @@ export function Chart() {
         <Box x={706} y={210} w={268} h={58} title="Ollama or vLLM on another machine" sub="a GPU server of yours" tone="inside" />
         <Box x={706} y={284} w={268} h={58} title="Other hosted services" sub="OpenAI, OpenRouter, Azure, LiteLLM" tone="outside" />
         <Box x={706} y={358} w={268} h={58} title="Claude, through Claude Code" sub="a subscription, or an API key" tone="outside" />
+        <Box x={706} y={432} w={268} h={58} title="On people's computers" sub="shared from Agora Desktop (left)" tone="inside" />
 
         {/* people to the server */}
         <Arrow points="294,88 376,88" label="HTTPS" lx={335} ly={82} />
-        <Arrow points="294,498 376,498" label="app ports" lx={335} ly={492} />
-        <Arrow points="294,200 376,200" label="messages" lx={335} ly={194} />
-        <Arrow points="376,252 294,252" dashed label="tool calls" lx={335} ly={246} />
-        <Arrow points="294,398 335,398 335,278 376,278" label="/api/v1" lx={335} ly={414} />
+        <Arrow points="294,518 376,518" label="app ports" lx={335} ly={512} />
+        <Arrow points="294,160 376,160" label="messages" lx={335} ly={154} />
+        <Arrow points="376,207 294,207" dashed label="tool calls" lx={335} ly={201} />
+        <Arrow points="376,259 294,259" label="model requests" lx={335} ly={253} />
+        <Arrow points="294,450 335,450 335,290 376,290" label="/api/v1" lx={314} ly={444} />
 
         {/* the server to the models */}
         <Arrow points="624,91 706,91" />
@@ -145,6 +148,7 @@ export function Overview({ admin }: { admin: boolean }) {
           <li><b>Ollama or vLLM on another machine:</b> the Agora server stays small, and a GPU machine of yours does the work. It only has to be reachable from the server.</li>
           <li><b>Other hosted services:</b> anything with an OpenAI-compatible API.</li>
           <li><b>Claude, through Claude Code:</b> the server runs the Claude Code program, which brings its own way of working and uses a subscription or an API key.</li>
+          <li><b>On people's computers:</b> Agora Desktop starts model servers on a person's computer when their model is asked for (llama-server, Ollama, or servers for speech, pictures and video) and stops them when idle. People who are allowed to share them offer them to everyone: the server sends requests down the app's connection, so it needn't reach that computer. Such a model is there only while the computer is on and the app is connected.</li>
         </ul>
         <p style={{ marginBottom: 0 }}>
           {admin ? (

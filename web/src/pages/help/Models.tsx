@@ -178,7 +178,7 @@ export function Models({ admin }: { admin: boolean }) {
           <li><b>Tools.</b> Turn the "tools" capability off for models that can't call tools reliably. Small models work poorly with Agora Desktop's coding tools.</li>
           <li><b>Many people at once.</b> vLLM (<code>vllm serve &lt;model&gt;</code>, address <code>http://host:8000/v1</code>) handles concurrent requests better than Ollama.</li>
           <li>Say in the model's description that it is the one for confidential data: people see that in the model picker.</li>
-          <li><b>Ollama on someone's own computer.</b> With Agora Desktop, people you allow (<Link to="/admin/desktop">Desktop</Link> → Share models) can offer models of the Ollama on their computer to everyone: nothing to connect here, the app relays the requests. Such a model is offered only while that computer is on and the app is connected, and other people's messages to it are processed on that computer.</li>
+          <li><b>Ollama on someone's own computer.</b> With Agora Desktop, people you allow (<Link to="/admin/desktop">Desktop</Link> → Share models) can offer models of their computer to everyone: those of its Ollama, and local model servers the app starts when they are asked for (llama-server for chat, servers for speech, pictures or video, if Share models allows those kinds). Nothing to connect here, the app relays the requests. Such a model is offered only while that computer is on and the app is connected, and other people's messages to it are processed on that computer.</li>
         </ul>
       </Way>
 

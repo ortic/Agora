@@ -879,3 +879,14 @@ Server side of the design "running and sharing local model servers" (app side: A
 - Not verified: a video end to end (needs a chat model that calls generate_video); the chat
   doesn't show "starting … on …" (the status only lengthens the wait); a cold start longer than
   the HTTP client's read timeout (`AGORA_MODEL_TIMEOUT_SECS`, 300 s) still fails.
+
+## 2026-12-13: README and overview chart: local models shared from Agora Desktop
+
+- What: README (intro, Features → Models and Agora Desktop, "Models on someone's own computer", the Desktop
+  settings table gets *Share models*) says that Agora Desktop starts local model servers (llama-server,
+  Ollama, speech/picture/video servers) on demand and shares them. The help overview chart
+  (`web/src/pages/help/Overview.tsx`) gets a "Local models, shared" box in Agora Desktop, a "model requests"
+  arrow from the server to it, a line in the Agora box and an "On people's computers" box among the models;
+  the overview text and the Ollama section of help/Models say the same. docs/agora-overview.png re-rendered.
+- Verified: `npm run build`; the chart looked at in a 1140 px screenshot (that is the new PNG).
+- Not redone: docs/agora-help.pdf (still the old chart and text).
