@@ -363,7 +363,12 @@ fn attachments(model: &crate::catalog::ModelRow, list: &[AttachmentIn]) -> ApiRe
 }
 
 /// `GET /api/attachments/{id}`: a file of one of the person's own messages.
-pub async fn attachment(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Response> {
+pub async fn attachment(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Response> {
     let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT a.name, a.media_type, a.data FROM attachments a JOIN messages m ON m.id = a.message_id JOIN chats c ON c.id = m.chat_id
           WHERE a.id = $1 AND c.user_id = $2 AND c.deleted_at IS NULL",
@@ -373,15 +378,69 @@ pub async fn attachment(State(state): State<AppState>, CurrentUser(user): Curren
     .fetch_optional(&state.db)
     .await?;
     let (_, media_type, data) = row.ok_or(ApiError::NotFound("file"))?;
+    use axum::http::header;
     // only the types we accepted, and never rendered as a page of our origin
-    let headers = [
-        (axum::http::header::CONTENT_TYPE, media_type),
-        (axum::http::header::CONTENT_DISPOSITION, "inline".to_string()),
-        (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-        (axum::http::header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'".to_string()),
-        (axum::http::header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+    let common = [
+        (header::CONTENT_TYPE, media_type),
+        (header::CONTENT_DISPOSITION, "inline".to_string()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'".to_string()),
+        (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+        (header::ACCEPT_RANGES, "bytes".to_string()),
     ];
-    Ok((headers, data).into_response())
+    // a part of it, as players ask for (Safari plays videos only so)
+    let wanted = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match wanted.map(|r| byte_range(r, data.len())) {
+        Some(Some((start, end))) => {
+            let range = [(header::CONTENT_RANGE, format!("bytes {start}-{end}/{}", data.len()))];
+            Ok((axum::http::StatusCode::PARTIAL_CONTENT, common, range, data[start..=end].to_vec()).into_response())
+        }
+        Some(None) => {
+            let range = [(header::CONTENT_RANGE, format!("bytes */{}", data.len()))];
+            Ok((axum::http::StatusCode::RANGE_NOT_SATISFIABLE, common, range).into_response())
+        }
+        None => Ok((common, data).into_response()),
+    }
+}
+
+/// One range of `Range: bytes=…` (`a-b`, `a-`, `-n`) in a file of `len` bytes, as first and last
+/// byte; None when it can't be served.
+fn byte_range(header: &str, len: usize) -> Option<(usize, usize)> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || len == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    let (start, end) = if a.is_empty() {
+        let n: usize = b.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        (len.saturating_sub(n), len - 1)
+    } else {
+        let start: usize = a.parse().ok()?;
+        let end = if b.is_empty() { len - 1 } else { b.parse::<usize>().ok()?.min(len - 1) };
+        (start, end)
+    };
+    (start <= end && start < len).then_some((start, end))
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::byte_range;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(byte_range("bytes=0-", 10), Some((0, 9)));
+        assert_eq!(byte_range("bytes=0-1", 10), Some((0, 1)));
+        assert_eq!(byte_range("bytes=4-99", 10), Some((4, 9)));
+        assert_eq!(byte_range("bytes=-3", 10), Some((7, 9)));
+        assert_eq!(byte_range("bytes=10-", 10), None);
+        assert_eq!(byte_range("bytes=5-2", 10), None);
+        assert_eq!(byte_range("bytes=0-1,4-5", 10), None);
+        assert_eq!(byte_range("items=0-1", 10), None);
+    }
 }
 
 /// `POST /api/chats/{id}/messages`: sends a message and streams the answer (SSE).

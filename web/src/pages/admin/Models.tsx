@@ -30,10 +30,10 @@ interface AdminModel {
   searchPrice: number
   contextWindow: number | null
   maxOutputTokens: number | null
-  /** generates: makes pictures or speech for chat models instead of answering in chats */
-  capabilities: { vision?: boolean; tools?: boolean; reasoning?: boolean; generates?: 'image' | 'audio' }
+  /** generates: makes pictures, speech or videos for chat models instead of answering in chats */
+  capabilities: { vision?: boolean; tools?: boolean; reasoning?: boolean; generates?: 'image' | 'audio' | 'video' }
   /** unitPrice: USD per picture, or per million characters spoken */
-  params: { effort?: string; systemPrompt?: string; temperature?: number; unitPrice?: number; voice?: string; voices?: string[]; languages?: string[]; takesLanguage?: boolean }
+  params: { effort?: string; systemPrompt?: string; temperature?: number; unitPrice?: number; voice?: string; voices?: string[]; languages?: string[]; takesLanguage?: boolean; seconds?: number }
   access: 'all' | 'groups'
   position: number
   providerKind: string
@@ -333,6 +333,7 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
     voices: (model?.params.voices ?? []).join(', '),
     languages: (model?.params.languages ?? []).join(', '),
     takesLanguage: model?.params.takesLanguage ?? false,
+    seconds: model?.params.seconds != null ? String(model.params.seconds) : '',
     effort: model?.params.effort ?? '',
     systemPrompt: model?.params.systemPrompt ?? '',
     temperature: model?.params.temperature != null ? String(model.params.temperature) : '',
@@ -357,6 +358,7 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
       params.voices = names(f.voices)
       params.languages = names(f.languages)
       params.takesLanguage = f.generates === 'audio' && f.takesLanguage ? true : undefined
+      params.seconds = f.generates === 'video' ? n(f.seconds) ?? undefined : undefined
       const body = {
         providerId,
         model: f.model,
@@ -416,10 +418,11 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
             <option value="">Answers in chats</option>
             <option value="image">Makes pictures for chat models (/images/generations)</option>
             <option value="audio">Makes speech for chat models (/audio/speech)</option>
+            <option value="video">Makes videos for chat models (/videos)</option>
           </select>
           {f.generates && (
             <span className="hint">
-              Not offered in the model picker: chat models that use tools get the tool <code>{f.generates === 'image' ? 'generate_image' : 'generate_audio'}</code> for it, when the person may use this model.
+              Not offered in the model picker: chat models that use tools get the tool <code>{`generate_${f.generates}`}</code> for it, when the person may use this model.
             </span>
           )}
         </label>
@@ -427,9 +430,15 @@ function ModelDialog({ model, providerId, providerKind, onClose }: { model: Admi
       {f.generates && (
         <div className="two-col">
           <label className="field">
-            <span>{f.generates === 'image' ? 'Price per picture (USD)' : 'Price per million characters (USD)'}</span>
+            <span>{f.generates === 'image' ? 'Price per picture (USD)' : f.generates === 'video' ? 'Price per second of video (USD)' : 'Price per million characters (USD)'}</span>
             <input className="input" inputMode="decimal" value={f.unitPrice} onChange={text('unitPrice')} placeholder="0" />
           </label>
+          {f.generates === 'video' && (
+            <label className="field">
+              <span>Default length (seconds)</span>
+              <input className="input" inputMode="numeric" value={f.seconds} onChange={text('seconds')} placeholder="the service's" />
+            </label>
+          )}
           {f.generates === 'audio' && (
             <label className="field">
               <span>Default voice</span>

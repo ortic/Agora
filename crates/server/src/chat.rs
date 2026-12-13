@@ -1269,6 +1269,8 @@ async fn run_desktop_tool(
 
 /// The largest image a tool returned that is kept to be shown in the chat.
 const SHOWN_IMAGE_MAX: usize = 10_000_000;
+/// Videos a model made (`generate_video`) are kept up to this size.
+const SHOWN_VIDEO_MAX: usize = 100_000_000;
 
 /// The files a tool returned, as its part in the chat names them. Images are kept with the
 /// answer (as its attachments), so the chat can show them; other files are only named.
@@ -1277,11 +1279,23 @@ async fn kept_media(state: &AppState, message: Uuid, files: &[llm::Media]) -> Va
     let mut out = Vec::new();
     for m in files {
         let mut v = json!({ "name": m.name, "mediaType": m.media_type });
+        let max = if m.media_type.starts_with("video/") { SHOWN_VIDEO_MAX } else { SHOWN_IMAGE_MAX };
         if matches!(
             m.media_type.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "audio/mpeg" | "audio/wav" | "audio/ogg" | "audio/flac" | "audio/aac"
+            "image/png"
+                | "image/jpeg"
+                | "image/gif"
+                | "image/webp"
+                | "audio/mpeg"
+                | "audio/wav"
+                | "audio/ogg"
+                | "audio/flac"
+                | "audio/aac"
+                | "video/mp4"
+                | "video/webm"
+                | "video/quicktime"
         ) && let Ok(data) = base64::engine::general_purpose::STANDARD.decode(m.data.as_bytes())
-            && data.len() <= SHOWN_IMAGE_MAX
+            && data.len() <= max
         {
             let id = new_id();
             let saved = sqlx::query("INSERT INTO attachments (id, message_id, name, media_type, size_bytes, data) VALUES ($1, $2, $3, $4, $5, $6)")

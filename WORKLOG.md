@@ -809,3 +809,19 @@ Claude Code as a backend (same day): provider kind `claude_code` (migration 0005
   incoming mail as the topmost header, which would pass; Gmail, Fastmail, M365 add theirs. Not tried with
   a real provider. A sender in several projects is handled by ordered rules (subject words), not by the
   model choosing the project.
+
+## 2026-12-13: videos by other models (LTX-2.5)
+
+- A model of an OpenAI-compatible provider can be marked "makes videos" (`capabilities.generates` =
+  `video`; `params.unitPrice` per second of video, `params.seconds` default length). Chat models with
+  tools get `generate_video` (prompt, seconds 1–60, size, model).
+- `llm::openai::generate_video`: OpenAI's Videos API (`POST /videos` with `seconds` as a string as
+  OpenAI takes it, `GET /videos/{id}` every 5 s until completed/failed, `GET /videos/{id}/content`),
+  all within `AGORA_GENERATE_TIMEOUT_SECS`; stoppable; progress shown in the tool part ("40% done").
+  The job id must be a plain name (it goes into the path). mp4/webm/mov sniffed; videos kept as
+  attachments up to 100 MB (pictures and audio stay at 10 MB). Usage `units` = the job's `seconds`,
+  else the one asked for; audit `generate.video`. The chat model can't watch the result.
+- `/api/attachments/{id}` serves single byte ranges (206, `Accept-Ranges`), which Safari needs for video.
+- Web: video player with download in the chat, "Makes videos" in Admin → Models with default length.
+- Not done: a first frame or reference picture (`input_reference`, multipart), remix, audio models
+  that make music. Not yet tried against the LTX server itself (its OpenAPI doesn't describe bodies).

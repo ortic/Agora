@@ -63,8 +63,9 @@ pub struct Config {
     #[arg(long, env = "AGORA_MODEL_TIMEOUT_SECS", default_value_t = 300)]
     pub model_timeout_secs: u64,
 
-    /// Seconds a model that makes pictures or speech (`generate_image`, `generate_audio`) may take
-    /// to answer: they answer all at once, often from a GPU in your own network.
+    /// Seconds a model that makes pictures, speech or videos (`generate_image`, `generate_audio`,
+    /// `generate_video`) may take: they answer all at once, often from a GPU in your own network
+    /// (a video: from being asked for until it is downloaded).
     #[arg(long, env = "AGORA_GENERATE_TIMEOUT_SECS", default_value_t = 900)]
     pub generate_timeout_secs: u64,
 

@@ -59,13 +59,14 @@ impl ModelRow {
         })
     }
 
-    /// What a model makes instead of answering in chats: `image` or `audio` (`capabilities.generates`).
+    /// What a model makes instead of answering in chats: `image`, `audio` or `video` (`capabilities.generates`).
     /// Such models are offered to chat models as tools, never as a chat model themselves.
     pub fn generates(&self) -> Option<&str> {
-        self.capabilities["generates"].as_str().filter(|g| matches!(*g, "image" | "audio"))
+        self.capabilities["generates"].as_str().filter(|g| matches!(*g, "image" | "audio" | "video"))
     }
 
-    /// USD per picture (image models) or per million characters (audio models), besides tokens.
+    /// USD per picture (image models), per million characters (audio models) or per second
+    /// (video models), besides tokens.
     pub fn unit_price(&self) -> f64 {
         self.params["unitPrice"].as_f64().unwrap_or(0.0).max(0.0)
     }

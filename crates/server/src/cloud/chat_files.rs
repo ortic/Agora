@@ -1,5 +1,5 @@
 //! The chat's files in its cloud environment: what the person attached and what other models
-//! made (`generate_image`, `generate_audio`) is kept with the chat's messages, out of the
+//! made (`generate_image`, `generate_audio`, `generate_video`) is kept with the chat's messages, out of the
 //! model's reach. `list_chat_files` lists them and `save_chat_file` copies one into the
 //! project's folder, so the model can work with it there.
 
@@ -23,15 +23,15 @@ pub fn tools() -> Vec<ToolDef> {
     vec![
         def(
             "list_chat_files",
-            "The files of this chat, which aren't in the cloud environment: what the user attached and the pictures and audio made with \
-             generate_image and generate_audio, oldest first, with their ids. Copy one into the project with save_chat_file.",
+            "The files of this chat, which aren't in the cloud environment: what the user attached and the pictures, audio and videos \
+             made with generate_image, generate_audio and generate_video, oldest first, with their ids. Copy one into the project with save_chat_file.",
             json!({}),
             &[],
         ),
         def(
             SAVE,
-            "Copy a file of this chat (an attachment of the user's, or a picture or audio made with generate_image or generate_audio) into the \
-             project's folder in the cloud environment. Missing folders are created; a file that is there is replaced.",
+            "Copy a file of this chat (an attachment of the user's, or a picture, audio or video made with generate_image, generate_audio or \
+             generate_video) into the project's folder in the cloud environment. Missing folders are created; a file that is there is replaced.",
             json!({
                 "file": { "type": "string", "description": "The file's id, from list_chat_files or the generate tool's answer" },
                 "path": { "type": "string", "description": "Where it goes, relative to the project root, such as assets/audio/lino.mp3" }

@@ -3,6 +3,7 @@
 //! LM Studio, LocalAI, LiteLLM, OpenRouter, Azure-style gateways, …
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -347,7 +348,7 @@ pub async fn speak(http: &reqwest::Client, ep: &Endpoint, model: &str, voice: &s
     .await
 }
 
-/// A picture or a sound a model made.
+/// A picture, sound or video a model made.
 #[derive(Debug, Clone, Default)]
 pub struct Generated {
     pub data: Vec<u8>,
@@ -356,9 +357,11 @@ pub struct Generated {
     pub revised_prompt: Option<String>,
     /// tokens, for models that count them (gpt-image)
     pub usage: Usage,
+    /// how long a video is, as its service says
+    pub seconds: Option<f64>,
 }
 
-/// The type of a picture or sound, from its first bytes.
+/// The type of a picture, sound or video, from its first bytes.
 pub fn sniff(data: &[u8]) -> Option<&'static str> {
     Some(match data {
         [0x89, b'P', b'N', b'G', ..] => "image/png",
@@ -370,6 +373,9 @@ pub fn sniff(data: &[u8]) -> Option<&'static str> {
         [b'O', b'g', b'g', b'S', ..] => "audio/ogg",
         [b'f', b'L', b'a', b'C', ..] => "audio/flac",
         [0xFF, 0xF1 | 0xF9, ..] => "audio/aac",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'q', b't', ..] => "video/quicktime",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "video/mp4",
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => "video/webm",
         _ => return None,
     })
 }
@@ -418,6 +424,7 @@ pub async fn generate_image(
         media_type: media_type.into(),
         revised_prompt: first["revised_prompt"].as_str().map(String::from),
         usage: Usage { input: u["input_tokens"].as_i64().unwrap_or(0), output: u["output_tokens"].as_i64().unwrap_or(0), ..Default::default() },
+        seconds: None,
     })
 }
 
@@ -455,9 +462,111 @@ pub async fn generate_speech(
     Ok(Generated { data, media_type: media_type.into(), ..Default::default() })
 }
 
+/// How long to wait between asking whether a video is done.
+const VIDEO_POLL_SECS: u64 = 5;
+
+/// Text to video, OpenAI's Videos API as Sora and servers copying it (LTX) offer it: the job is
+/// created (`POST {base}/videos`), asked about until it is done (`GET {base}/videos/{id}`) and
+/// the file downloaded (`GET {base}/videos/{id}/content`), all within `ep.timeout_secs`.
+pub async fn generate_video(
+    http: &reqwest::Client,
+    ep: &Endpoint,
+    model: &str,
+    prompt: &str,
+    seconds: Option<u32>,
+    size: Option<&str>,
+    cancel: &CancellationToken,
+    on_progress: &mut (dyn FnMut(Option<f64>) + Send),
+) -> Result<Generated, LlmError> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(ep.timeout_secs);
+    let mut body = json!({ "model": model, "prompt": prompt });
+    // OpenAI takes the length as a string ("4"); servers that copy it read it either way
+    if let Some(s) = seconds {
+        body["seconds"] = json!(s.to_string());
+    }
+    if let Some(s) = size.filter(|s| !s.trim().is_empty()) {
+        body["size"] = json!(s.trim());
+    }
+    let body = serde_json::to_vec(&body).map_err(|e| LlmError::Http(e.to_string()))?;
+    let resp = super::send(
+        || request(http, ep, reqwest::Method::POST, "/videos").header("content-type", "application/json").body(body.clone()),
+        cancel,
+        ep.timeout_secs,
+    )
+    .await?;
+    let mut job: Value = resp.json().await.map_err(|e| LlmError::Http(format!("the video service's answer can't be read: {e}")))?;
+    // goes into the path: only a plain name
+    let id = job["id"]
+        .as_str()
+        .filter(|i| !i.is_empty() && i.len() <= 200 && i.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && *i != "." && *i != "..")
+        .map(String::from)
+        .ok_or_else(|| LlmError::Http("the video service didn't name the video it makes".into()))?;
+    let path = format!("/videos/{id}");
+    loop {
+        match video_state(&job) {
+            VideoState::Done => break,
+            VideoState::Failed(why) => return Err(LlmError::Http(format!("the video service gave up: {why}"))),
+            VideoState::Working(p) => on_progress(p),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(LlmError::Timeout(ep.timeout_secs));
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(LlmError::Http("stopped".into())),
+            _ = tokio::time::sleep(Duration::from_secs(VIDEO_POLL_SECS)) => {}
+        }
+        let resp = super::send(|| request(http, ep, reqwest::Method::GET, &path), cancel, ep.timeout_secs).await?;
+        job = resp.json().await.map_err(|e| LlmError::Http(format!("the video service's answer can't be read: {e}")))?;
+    }
+    let content = format!("{path}/content");
+    let resp = super::send(|| request(http, ep, reqwest::Method::GET, &content), cancel, ep.timeout_secs).await?;
+    let data = tokio::select! {
+        _ = cancel.cancelled() => return Err(LlmError::Http("stopped".into())),
+        d = resp.bytes() => d.map_err(|e| LlmError::Http(format!("the video couldn't be downloaded: {e}")))?.to_vec(),
+    };
+    let media_type =
+        sniff(&data).filter(|t| t.starts_with("video/")).ok_or_else(|| LlmError::Http("the video service sent something that isn't a video".into()))?;
+    let seconds = job["seconds"].as_f64().or_else(|| job["seconds"].as_str().and_then(|s| s.trim().parse().ok())).or(seconds.map(f64::from));
+    Ok(Generated { data, media_type: media_type.into(), seconds, ..Default::default() })
+}
+
+#[derive(Debug, PartialEq)]
+enum VideoState {
+    /// how far along, 0 to 100, when the service says
+    Working(Option<f64>),
+    Done,
+    Failed(String),
+}
+
+/// Where a video job stands (`status`: queued, in_progress, completed, failed; some servers
+/// say succeeded, processing or error).
+fn video_state(job: &Value) -> VideoState {
+    let status = job["status"].as_str().unwrap_or_default().to_ascii_lowercase();
+    match status.as_str() {
+        "completed" | "succeeded" | "success" | "done" => VideoState::Done,
+        "failed" | "error" | "cancelled" | "canceled" | "expired" => {
+            let e = &job["error"];
+            let why = e["message"].as_str().or(e.as_str()).or(job["message"].as_str()).unwrap_or(status.as_str());
+            VideoState::Failed(why.to_string())
+        }
+        _ => VideoState::Working(job["progress"].as_f64()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_jobs() {
+        assert_eq!(video_state(&json!({ "id": "v1", "status": "queued" })), VideoState::Working(None));
+        assert_eq!(video_state(&json!({ "status": "in_progress", "progress": 40 })), VideoState::Working(Some(40.0)));
+        assert_eq!(video_state(&json!({ "status": "completed" })), VideoState::Done);
+        assert_eq!(video_state(&json!({ "status": "failed", "error": { "message": "out of memory" } })), VideoState::Failed("out of memory".into()));
+        assert_eq!(video_state(&json!({ "status": "error" })), VideoState::Failed("error".into()));
+        assert_eq!(sniff(b"\0\0\0\x20ftypisom"), Some("video/mp4"));
+        assert_eq!(sniff(b"\x1A\x45\xDF\xA3...."), Some("video/webm"));
+    }
 
     #[test]
     fn sniffs_media() {

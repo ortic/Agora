@@ -2099,7 +2099,8 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
   )
   const shown = p.media?.filter((f) => f.id && f.mediaType.startsWith('image/')) ?? []
   const sounds = p.media?.filter((f) => f.id && f.mediaType.startsWith('audio/')) ?? []
-  if (shown.length === 0 && sounds.length === 0) return call
+  const videos = p.media?.filter((f) => f.id && f.mediaType.startsWith('video/')) ?? []
+  if (shown.length === 0 && sounds.length === 0 && videos.length === 0) return call
   return (
     <>
       {call}
@@ -2112,6 +2113,12 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
         {sounds.map((f) => (
           <div key={f.id} className="tool-audio">
             <audio controls preload="metadata" src={`/api/attachments/${f.id}`} />
+            <a href={`/api/attachments/${f.id}`} download={f.name} className="faint">Download</a>
+          </div>
+        ))}
+        {videos.map((f) => (
+          <div key={f.id} className="tool-video">
+            <video controls playsInline preload="metadata" src={`/api/attachments/${f.id}`} />
             <a href={`/api/attachments/${f.id}`} download={f.name} className="faint">Download</a>
           </div>
         ))}

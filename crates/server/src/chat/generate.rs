@@ -1,6 +1,6 @@
-//! Pictures and sound made by other models: the models an administrator marked as making
-//! images or audio (`capabilities.generates`) are offered to the chat model as the tools
-//! `generate_image` and `generate_audio`. The chat model writes the prompt; the server calls the
+//! Pictures, sound and video made by other models: the models an administrator marked as making
+//! images, audio or video (`capabilities.generates`) are offered to the chat model as the tools
+//! `generate_image`, `generate_audio` and `generate_video`. The chat model writes the prompt; the server calls the
 //! other model, shows the result in the chat, keeps it with the message and passes pictures back
 //! to models that can see them. Only models the person may use are offered, and every call is
 //! recorded under the model that made it (usage, cost, tool events, audit).
@@ -9,13 +9,25 @@ use super::*;
 
 pub const GENERATE_IMAGE: &str = "generate_image";
 pub const GENERATE_AUDIO: &str = "generate_audio";
+pub const GENERATE_VIDEO: &str = "generate_video";
+/// The longest video asked for, in seconds.
+const MAX_VIDEO_SECONDS: u64 = 60;
 /// What `/audio/speech` takes at most (OpenAI's limit).
 const MAX_SPEECH_CHARS: usize = 4096;
 const MAX_PROMPT_CHARS: usize = 32_000;
 const DEFAULT_VOICE: &str = "alloy";
 
 pub fn is_generate(name: &str) -> bool {
-    matches!(name, GENERATE_IMAGE | GENERATE_AUDIO)
+    matches!(name, GENERATE_IMAGE | GENERATE_AUDIO | GENERATE_VIDEO)
+}
+
+/// What a tool makes.
+fn kind_of(tool: &str) -> &'static str {
+    match tool {
+        GENERATE_IMAGE => "image",
+        GENERATE_VIDEO => "video",
+        _ => "audio",
+    }
 }
 
 fn of<'a>(models: &'a [ModelRow], what: &'a str) -> impl Iterator<Item = &'a ModelRow> + 'a {
@@ -165,30 +177,56 @@ pub fn tool_defs(models: &[ModelRow]) -> Vec<ToolDef> {
             schema: json!({ "type": "object", "properties": props, "required": ["text"], "additionalProperties": false }),
         });
     }
+    let videos: Vec<&ModelRow> = of(models, "video").collect();
+    if !videos.is_empty() {
+        let mut props = json!({
+            "prompt": { "type": "string", "description": "What the video shows, in detail and in order: subject, action and movement, camera (angle, moves), setting, light, style, sound if any" },
+            "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_VIDEO_SECONDS, "description": "How long the video is, in seconds; leave out for the model's default (short clips, about 4 to 10 seconds, work best)" },
+            "size": { "type": "string", "description": "Width x height in pixels, such as 1280x720 (landscape), 720x1280 (portrait) or 768x512; leave out for the model's default" }
+        });
+        if let Some(p) = model_param(&videos) {
+            props["model"] = p;
+        }
+        let about = match videos.as_slice() {
+            [m] => m.description.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| format!(" About the model: {d}")).unwrap_or_default(),
+            _ => String::new(),
+        };
+        out.push(ToolDef {
+            name: GENERATE_VIDEO.into(),
+            description: format!(
+                "Make a short video clip with a video model ({}). The video is shown to the user in the chat as a player. Use it when the \
+                 user asks for a video, clip or animation. Making one takes a while (often minutes).{about}",
+                videos.iter().map(|m| m.display_name.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+            schema: json!({ "type": "object", "properties": props, "required": ["prompt"], "additionalProperties": false }),
+        });
+    }
     out
 }
 
 /// What the chat model is told about them.
 pub fn note(models: &[ModelRow]) -> String {
-    let img = of(models, "image").next().is_some();
-    let aud = of(models, "audio").next().is_some();
-    let what = match (img, aud) {
-        (true, true) => "make pictures (generate_image) and speech (generate_audio)",
-        (true, false) => "make pictures (generate_image)",
-        (false, true) => "make speech (generate_audio)",
-        (false, false) => return String::new(),
+    let made: Vec<&str> = [("image", "pictures (generate_image)"), ("audio", "speech (generate_audio)"), ("video", "videos (generate_video)")]
+        .into_iter()
+        .filter(|(k, _)| of(models, k).next().is_some())
+        .map(|(_, t)| t)
+        .collect();
+    let what = match made.as_slice() {
+        [] => return String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
     format!(
-        "\n\nYou can {what} with other models. What they make is shown to the user in the chat below your tool call: don't link to it or \
-         describe it as an attachment, and don't claim you can't make pictures or audio."
+        "\n\nYou can make {what} with other models. What they make is shown to the user in the chat below your tool call: don't link to it or \
+         describe it as an attachment, and don't claim you can't make them."
     )
 }
 
-/// Makes a picture or a sound; returns (content for the model, is_error).
+/// Makes a picture, a sound or a video; returns (content for the model, is_error).
 pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, agent: Option<&str>) -> (String, bool) {
     let started = Instant::now();
     let state = &job.state;
-    let what = if call.name == GENERATE_IMAGE { "image" } else { "audio" };
+    let what = kind_of(&call.name);
     let candidates: Vec<&ModelRow> = of(t.generators, what).collect();
     let wanted = call.input["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let model = match wanted {
@@ -206,7 +244,7 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
             "tool": call.name, "input": input, "status": status, "output": output, "error": error } })
     };
     // what goes to the model
-    let (text, voice, size, instructions) = if what == "image" {
+    let (text, voice, size, instructions) = if what != "audio" {
         let p = call.input["prompt"].as_str().unwrap_or_default().trim();
         (p, None, call.input["size"].as_str(), None)
     } else {
@@ -221,11 +259,17 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
         .map(str::trim)
         .filter(|l| !l.is_empty() && what == "audio" && takes_language(model))
         .map(|l| languages.iter().find(|k| k.eq_ignore_ascii_case(l)).cloned().unwrap_or_else(|| l.to_string()));
-    let limit = if what == "image" { MAX_PROMPT_CHARS } else { MAX_SPEECH_CHARS };
+    // asked for, or the model's default (`params.seconds`)
+    let seconds = (what == "video")
+        .then(|| call.input["seconds"].as_f64().or_else(|| call.input["seconds"].as_str().and_then(|s| s.trim().parse().ok())))
+        .flatten()
+        .map(|s| s.round().clamp(1.0, MAX_VIDEO_SECONDS as f64) as u32)
+        .or_else(|| (what == "video").then(|| model.params["seconds"].as_u64()).flatten().map(|s| s.clamp(1, MAX_VIDEO_SECONDS) as u32));
+    let (limit, field) = if what == "audio" { (MAX_SPEECH_CHARS, "text") } else { (MAX_PROMPT_CHARS, "prompt") };
     let problem = if text.is_empty() {
-        Some(if what == "image" { "The prompt is empty.".to_string() } else { "The text is empty.".to_string() })
+        Some(format!("The {field} is empty."))
     } else if text.chars().count() > limit {
-        Some(format!("The {} is too long: at most {limit} characters.", if what == "image" { "prompt" } else { "text" }))
+        Some(format!("The {field} is too long: at most {limit} characters."))
     } else {
         None
     };
@@ -242,6 +286,19 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
             let http = llm::client(ep.timeout_secs);
             let r = if what == "image" {
                 llm::openai::generate_image(&http, &ep, &model.model, text, size, t.cancel).await
+            } else if what == "video" {
+                // the job is asked about until done: how far along it is shows in the chat
+                let mut last = -1i64;
+                let mut progress = |p: Option<f64>| {
+                    if let Some(p) = p.filter(|p| p.is_finite()) {
+                        let p = p.clamp(0.0, 100.0) as i64;
+                        if p != last {
+                            last = p;
+                            hub.publish(part("running", &format!("{p}% done"), None));
+                        }
+                    }
+                };
+                llm::openai::generate_video(&http, &ep, &model.model, text, seconds, size, t.cancel, &mut progress).await
             } else {
                 llm::openai::generate_speech(
                     t.http,
@@ -262,7 +319,14 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
     let stopped = t.cancel.is_cancelled();
     // usage and cost, under the model that made it
     let (usage, units) = match &res {
-        Ok(g) => (g.usage, if what == "image" { 1.0 } else { text.chars().count() as f64 / 1_000_000.0 }),
+        Ok(g) => (
+            g.usage,
+            match what {
+                "image" => 1.0,
+                "video" => g.seconds.unwrap_or(0.0).max(0.0),
+                _ => text.chars().count() as f64 / 1_000_000.0,
+            },
+        ),
         Err(_) => (Default::default(), 0.0),
     };
     let cost = crate::usage::record_extra(
@@ -293,12 +357,27 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
             use base64::Engine;
             let ext = g.media_type.rsplit('/').next().unwrap_or("bin").replace("mpeg", "mp3").replace("jpeg", "jpg");
             let media = llm::Media {
-                name: format!("{}.{ext}", if what == "image" { "picture" } else { "speech" }),
+                name: format!(
+                    "{}.{ext}",
+                    match what {
+                        "image" => "picture",
+                        "video" => "video",
+                        _ => "speech",
+                    }
+                ),
                 data: base64::engine::general_purpose::STANDARD.encode(&g.data),
                 media_type: g.media_type.clone(),
             };
             let mut said = if what == "image" {
                 format!("{} made the picture ({} kB); it is shown to the user.", model.display_name, g.data.len().div_ceil(1000))
+            } else if what == "video" {
+                format!(
+                    "{} made the video ({}{} kB of {}); the player is shown to the user. You can't watch it yourself.",
+                    model.display_name,
+                    g.seconds.map(|s| format!("{s} seconds, ")).unwrap_or_default(),
+                    g.data.len().div_ceil(1000),
+                    g.media_type
+                )
             } else {
                 format!(
                     "{} spoke the text with the voice {}{} ({} kB of {}); the player is shown to the user.",
@@ -361,7 +440,11 @@ pub(super) async fn run(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, 
         state,
         Some(&job.user),
         Some(&job.client),
-        if what == "image" { "generate.image" } else { "generate.audio" },
+        match what {
+            "image" => "generate.image",
+            "video" => "generate.video",
+            _ => "generate.audio",
+        },
         Some(("chat", job.chat_id.to_string())),
         json!({ "modelId": model.id, "model": model.model, "input": full.then_some(&input), "status": status, "costUsd": cost, "messageId": job.assistant_msg, "durationMs": ms }),
     )
@@ -409,7 +492,13 @@ mod tests {
         assert_eq!(both.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), [GENERATE_IMAGE, GENERATE_AUDIO]);
         assert_eq!(both[0].schema["properties"]["model"]["enum"], json!(["A", "B"]));
         assert!(note(&[model("tts", Some("audio"))]).contains("generate_audio"));
-        assert_eq!(model("x", Some("video")).generates(), None);
+        assert_eq!(model("x", Some("film")).generates(), None);
+        let v = tool_defs(&[model("ltx-2.5", Some("video"))]);
+        assert_eq!(v[0].name, GENERATE_VIDEO);
+        assert!(v[0].schema["properties"].get("seconds").is_some());
+        let n = note(&[model("a", Some("image")), model("t", Some("audio")), model("v", Some("video"))]);
+        assert!(n.contains("pictures (generate_image), speech (generate_audio) and videos (generate_video)"));
+        assert!(is_generate(GENERATE_VIDEO));
         assert_eq!(model("x", Some("image")).unit_price(), 0.04);
     }
 
