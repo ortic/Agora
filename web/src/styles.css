@@ -651,6 +651,9 @@ pre.diff > div { padding: 0 10px 0 0; white-space: pre; min-width: max-content; 
 pre.diff .sign { display: inline-block; width: 22px; text-align: center; color: var(--text-faint); user-select: none; }
 pre.diff .add { background: color-mix(in srgb, var(--success) 14%, transparent); }
 pre.diff .del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+pre.diff .hunk { color: var(--text-faint); padding-left: 6px; }
+.change-command { font-size: 12px; margin: 0 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.change-note { font-size: 12px; margin: 2px 0 6px; }
 .changes-btn { display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 7px; font-size: 12px; }
 .changes-btn.on { background: var(--bg-active); color: var(--text); }
 @media (max-width: 860px) {

@@ -86,3 +86,6 @@
 - Desktop local model servers (2026-12-13): branch `desktop-local-servers` (worktree `.worktrees/local-servers`).
   The shared target dir is rebuilt by other sessions: check a copied binary has your change (`grep -c <new string>`).
   E2E: /home/agora/shared-models-test/local-servers-e2e.sh (server on 8799 runs that worktree's build now).
+- File-changes panel check (2026-12-14): /tmp/pw/changes.mjs <base> <out.png> (fakes GET /api/chats/c1 incl. a
+  run_command part with `changes`; fresh DB set up with t@example.com). Command changes come from git in cloud
+  envs only (`cloud/tools.rs` snapshot/changes_since); Desktop would need the app to do the same.

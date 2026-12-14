@@ -646,6 +646,116 @@ fn rel(path: &str) -> String {
     if p.is_empty() { ".".into() } else { p.to_string() }
 }
 
+// ---- what a command changed ------------------------------------------------------------------
+//
+// A command can change files in any way (a script, a generator, `git checkout`), so what it changed
+// is read from the folder: before it runs, its git working tree (tracked and untracked files, not
+// the ignored ones) is written as a tree object through an index of Agora's own, so the person's
+// index and stash stay untouched; afterwards the folder is compared with that tree. A folder that
+// isn't in a git repository shows no changes of commands.
+
+/// Files of one command whose changes are listed, and how much of their diff is kept.
+const MAX_CHANGED_FILES: usize = 200;
+const MAX_FILE_DIFF_CHARS: usize = 20_000;
+const MAX_DIFF_CHARS: usize = 100_000;
+const SNAPSHOT_SECS: u64 = 60;
+
+/// Writes the folder's working tree into Agora's own index and prints its tree's id.
+const SNAPSHOT: &str = r#"git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
+idx=$(git rev-parse --path-format=absolute --git-path agora-changes.index 2>/dev/null) || exit 0
+[ -f "$idx" ] || cp -- "$(git rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null
+export GIT_INDEX_FILE="$idx"
+git add -A -- . >/dev/null 2>&1 || exit 0
+tree=$(git write-tree 2>/dev/null) || exit 0"#;
+
+impl Workspace {
+    /// The folder as it is now (a git tree), to compare with after a command; `None` outside git.
+    pub async fn snapshot(&self) -> Option<String> {
+        let r = self.vm.exec(&snapshot_script(), &[], None, Some(&self.root), Duration::from_secs(SNAPSHOT_SECS)).await.ok()?;
+        let tree = String::from_utf8_lossy(&r.stdout).trim().to_string();
+        (r.code == 0 && tree.len() >= 40 && tree.chars().all(|c| c.is_ascii_hexdigit())).then_some(tree)
+    }
+
+    /// What changed in the folder since `snapshot` gave `before`: one entry per file.
+    pub async fn changes_since(&self, before: &str) -> Vec<Value> {
+        match self.vm.exec(&changes_script(), &[before], None, Some(&self.root), Duration::from_secs(SNAPSHOT_SECS)).await {
+            Ok(r) if r.code == 0 => parse_changes(&String::from_utf8_lossy(&r.stdout)),
+            _ => vec![],
+        }
+    }
+}
+
+fn snapshot_script() -> String {
+    format!("{SNAPSHOT}\nprintf '%s' \"$tree\"")
+}
+
+/// Compares the folder with the tree `$1`: see [`parse_changes`].
+fn changes_script() -> String {
+    format!(
+        "{SNAPSHOT}\n[ \"$tree\" = \"$1\" ] && exit 0\n\
+         git diff --no-renames --relative --name-status -z \"$1\" \"$tree\" -- .; printf '\\036'\n\
+         git diff --no-renames --relative --numstat -z \"$1\" \"$tree\" -- .; printf '\\036'\n\
+         git -c core.quotepath=off diff --no-color --no-ext-diff --no-renames --relative \"$1\" \"$tree\" -- . | head -c {}",
+        MAX_DIFF_CHARS * 4
+    )
+}
+
+/// Reads what `changes_since` printed: `git diff --name-status -z`, `--numstat -z` and the patch,
+/// separated by \x1e (all three list the files in the same order).
+fn parse_changes(out: &str) -> Vec<Value> {
+    let mut sections = out.splitn(3, '\u{1e}');
+    let (names, stats, patch) = (sections.next().unwrap_or_default(), sections.next().unwrap_or_default(), sections.next().unwrap_or_default());
+    let mut names = names.split('\0');
+    let mut files: Vec<(String, &'static str)> = Vec::new();
+    while let (Some(st), Some(path)) = (names.next(), names.next()) {
+        if path.is_empty() {
+            break;
+        }
+        let status = match st.chars().next() {
+            Some('A') => "added",
+            Some('D') => "deleted",
+            Some('T') => "type",
+            _ => "modified",
+        };
+        files.push((path.to_string(), status));
+    }
+    // "add\tdel\tpath\0"; binary files have "-" for both
+    let counts: Vec<Option<(u64, u64)>> = stats
+        .split('\0')
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let mut f = l.splitn(3, '\t');
+            Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+        })
+        .collect();
+    // the patch of each file starts with its `diff --git` line
+    let mut patches: Vec<String> = Vec::new();
+    for line in patch.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            patches.push(String::new());
+        } else if let Some(p) = patches.last_mut() {
+            p.push_str(line);
+        }
+    }
+    let mut left = MAX_DIFF_CHARS;
+    let mut out = Vec::new();
+    for (i, (path, status)) in files.into_iter().enumerate().take(MAX_CHANGED_FILES) {
+        let (add, del, binary) = match counts.get(i) {
+            Some(Some((a, d))) => (*a, *d, false),
+            _ => (0, 0, true),
+        };
+        // only the hunks: what is above the first `@@` repeats the file's name and modes
+        let full = patches.get(i).map(|p| p.find("@@").map_or("", |at| &p[at..])).unwrap_or_default();
+        let truncated = patches.len() <= i || full.chars().count() > MAX_FILE_DIFF_CHARS.min(left);
+        let diff: String = if binary { String::new() } else { full.chars().take(MAX_FILE_DIFF_CHARS.min(left)).collect() };
+        left -= diff.chars().count();
+        out.push(serde_json::json!({
+            "path": path, "status": status, "add": add, "del": del, "binary": binary, "diff": diff, "truncated": truncated && !binary,
+        }));
+    }
+    out
+}
+
 fn clean_error(err: &str, fallback: &str) -> String {
     let e = err.lines().last().unwrap_or_default().trim();
     let e = e.rsplit_once(": ").map_or(e, |(_, m)| m);
@@ -673,5 +783,73 @@ mod tests {
         assert_eq!(super::rel("src"), "src");
         assert!(super::background_id("bg123x4").is_ok());
         assert!(super::background_id("../x").is_err());
+    }
+
+    #[test]
+    fn changes() {
+        let out = "M\0src/a.rs\0A\0new file.txt\0A\0img.png\0\u{1e}1\t1\tsrc/a.rs\x002\t0\tnew file.txt\0-\t-\timg.png\0\u{1e}\
+                   diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n\
+                   diff --git a/new file.txt b/new file.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new file.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n\
+                   diff --git a/img.png b/img.png\nBinary files /dev/null and b/img.png differ\n";
+        let c = super::parse_changes(out);
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[0]["path"], "src/a.rs");
+        assert_eq!(c[0]["status"], "modified");
+        assert_eq!(c[0]["diff"], "@@ -1 +1 @@\n-old\n+new\n");
+        assert_eq!(c[1]["path"], "new file.txt");
+        assert_eq!(c[1]["status"], "added");
+        assert_eq!(c[1]["add"], 2);
+        assert_eq!(c[2]["binary"], true);
+        assert_eq!(c[2]["diff"], "");
+        assert!(super::parse_changes("").is_empty());
+    }
+
+    /// The scripts against a real repository (skipped where there is no git).
+    #[test]
+    fn changes_in_git() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("agora-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let sh = |script: &str, args: &[&str]| {
+            let out = Command::new("bash").arg("-c").arg(script).arg("sh").args(args).current_dir(&dir).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        if sh("git init -q && git -c user.name=t -c user.email=t@e commit -q --allow-empty -m i && echo ok", &[]).trim() != "ok" {
+            return;
+        }
+        std::fs::write(dir.join("kept.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
+        sh("git add -A && git -c user.name=t -c user.email=t@e commit -q -m a", &[]);
+        std::fs::write(dir.join("staged.txt"), "x\n").unwrap();
+        sh("git add staged.txt", &[]);
+        let before = sh(&super::snapshot_script(), &[]);
+        assert_eq!(before.len(), 40, "{before}");
+        assert!(super::parse_changes(&sh(&super::changes_script(), &[&before])).is_empty());
+        // what a command does
+        std::fs::write(dir.join("kept.txt"), "one\nTWO\n").unwrap();
+        std::fs::write(dir.join("sub/new.py"), "print(1)\n").unwrap();
+        std::fs::remove_file(dir.join("staged.txt")).unwrap();
+        std::fs::create_dir_all(dir.join("ignored")).unwrap();
+        std::fs::write(dir.join("ignored/big.bin"), "zzz").unwrap();
+        let c = super::parse_changes(&sh(&super::changes_script(), &[&before]));
+        let got: Vec<(String, String)> = c.iter().map(|v| (v["path"].as_str().unwrap().into(), v["status"].as_str().unwrap().into())).collect();
+        assert_eq!(got, [("kept.txt".into(), "modified".into()), ("staged.txt".into(), "deleted".into()), ("sub/new.py".into(), "added".into())]);
+        assert_eq!(c[0]["diff"], "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n");
+        // the person's own index is untouched: staged.txt is still staged, nothing else is
+        assert_eq!(sh("git diff --cached --name-only", &[]).trim(), "staged.txt");
+        // seen from a subfolder, paths are relative to it
+        let sub = dir.join("sub");
+        let in_sub = |script: &str, args: &[&str]| {
+            let out = Command::new("bash").arg("-c").arg(script).arg("sh").args(args).current_dir(&sub).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        let before = in_sub(&super::snapshot_script(), &[]);
+        std::fs::write(sub.join("new.py"), "print(2)\n").unwrap();
+        std::fs::write(dir.join("kept.txt"), "outside\n").unwrap();
+        let c = super::parse_changes(&in_sub(&super::changes_script(), &[&before]));
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "new.py");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

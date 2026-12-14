@@ -405,6 +405,19 @@ export interface ToolPart {
   error?: string | null
   /** images and PDFs the tool showed the model; images kept to be shown have an id (`/api/attachments/{id}`) */
   media?: { name: string; mediaType: string; id?: string }[]
+  /** run_command in a cloud environment: the files it changed (read from git before and after it) */
+  changes?: CommandChange[]
+}
+
+/** A file a command changed: its unified diff (hunks only, maybe cut short). */
+export interface CommandChange {
+  path: string
+  status: 'added' | 'modified' | 'deleted' | 'type'
+  add: number
+  del: number
+  binary: boolean
+  diff: string
+  truncated: boolean
 }
 
 /** An image or a PDF sent with a message (base64). */

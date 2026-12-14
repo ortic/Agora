@@ -1240,6 +1240,10 @@ async fn run_desktop_tool(
         "ok" => part("done", &done.content, None),
         status => part(status, "", Some(&done.content)),
     };
+    // (a command that failed may still have changed files)
+    if !done.changes.is_empty() {
+        ended["part"]["changes"] = Value::Array(std::mem::take(&mut done.changes));
+    }
     if !files.is_empty() {
         ended["part"]["media"] = kept_media(&job.state, job.assistant_msg, &files).await;
         if job.model.cap("vision") {

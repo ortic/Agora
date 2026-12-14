@@ -901,7 +901,7 @@ pub async fn call(
     status: impl Fn(&str),
     progress: &mut (dyn FnMut(&str) + Send),
 ) -> Done {
-    let failed = |status: &'static str, msg: &str| Done { content: msg.to_string(), is_error: true, status, media: vec![] };
+    let failed = |status: &'static str, msg: &str| Done { content: msg.to_string(), is_error: true, status, media: vec![], changes: vec![] };
     // what an administrator withdrew since the answer began isn't run any more
     let Some(cfg) = policy(state, user.id).await else {
         return failed("blocked", "Not allowed: the organization doesn't grant cloud environments to the user (any more).");
@@ -929,7 +929,7 @@ pub async fn call(
     // the ports are Agora's own to map: nothing runs in the environment for them
     if ports::TOOLS.contains(&tool.remote_name.as_str()) {
         return match ports::tool(state, user, target, &tool.remote_name, input).await {
-            Ok(content) => Done { content, is_error: false, status: "ok", media: vec![] },
+            Ok(content) => Done { content, is_error: false, status: "ok", media: vec![], changes: vec![] },
             Err(e) => failed("error", &e),
         };
     }
@@ -942,7 +942,7 @@ pub async fn call(
             }
         }
         return match chat_files::tool(state, chat, target, &tool.remote_name, input).await {
-            Ok(content) => Done { content, is_error: false, status: "ok", media: vec![] },
+            Ok(content) => Done { content, is_error: false, status: "ok", media: vec![], changes: vec![] },
             Err(e) => failed("error", &e),
         };
     }
@@ -954,10 +954,16 @@ pub async fn call(
         }
     }
     touch(state, target.env.id).await;
+    // what a command changes in the files is read from the folder before and after it
+    let before = if tool.remote_name == "run_command" { target.workspace.snapshot().await } else { None };
     let run = target.workspace.run_tool(&tool.remote_name, input, cfg.command_timeout_secs, cancel, progress);
     let out = tokio::select! {
         o = run => o,
         _ = tokio::time::sleep(Duration::from_secs(timeout_secs.clamp(10, 86_400))) => return failed("timeout", "The tool took too long and was stopped."),
+    };
+    let changes = match &before {
+        Some(tree) => target.workspace.changes_since(tree).await,
+        None => vec![],
     };
     touch(state, target.env.id).await;
     if cancel.is_cancelled() && out.is_error {
@@ -968,7 +974,7 @@ pub async fn call(
     if content.chars().count() > most {
         content = content.chars().take(most).collect::<String>() + "\n\n[The output was longer; the rest was cut off.]";
     }
-    Done { content, is_error: out.is_error, status: if out.is_error { "error" } else { "ok" }, media: if out.is_error { vec![] } else { out.media } }
+    Done { content, is_error: out.is_error, status: if out.is_error { "error" } else { "ok" }, media: if out.is_error { vec![] } else { out.media }, changes }
 }
 
 // ---- housekeeping --------------------------------------------------------------------------

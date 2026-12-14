@@ -679,11 +679,13 @@ pub struct Done {
     /// ok | error | denied | blocked | timeout
     pub status: &'static str,
     pub media: Vec<crate::llm::Media>,
+    /// what a command changed in the files of its folder (`run_command` in a cloud environment)
+    pub changes: Vec<Value>,
 }
 
 impl Done {
     fn failed(status: &'static str, msg: impl Into<String>) -> Done {
-        Done { content: msg.into(), is_error: true, status, media: vec![] }
+        Done { content: msg.into(), is_error: true, status, media: vec![], changes: vec![] }
     }
 }
 
@@ -775,7 +777,7 @@ pub async fn call(
                     if status == "denied" && content.trim().is_empty() {
                         content = "The user declined this action.".into();
                     }
-                    return Done { content, is_error: is_error || status == "denied", status, media: if status == "ok" { media } else { vec![] } };
+                    return Done { content, is_error: is_error || status == "denied", status, media: if status == "ok" { media } else { vec![] }, changes: vec![] };
                 }
                 None => return Done::failed("error", "The user's Agora Desktop app disconnected before the tool finished."),
             }

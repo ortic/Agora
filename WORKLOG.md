@@ -890,3 +890,22 @@ Server side of the design "running and sharing local model servers" (app side: A
   the overview text and the Ollama section of help/Models say the same. docs/agora-overview.png re-rendered.
 - Verified: `npm run build`; the chart looked at in a 1140 px screenshot (that is the new PNG).
 - Not redone: docs/agora-help.pdf (still the old chart and text).
+
+## 2026-12-14: File changes panel shows what commands changed (cloud environments)
+
+- What: the panel only knew `write_file`/`edit_file` calls, so files a script, `sed`, a generator or
+  `git checkout` changed through `run_command` were missing. Now, in a cloud environment, each `run_command`
+  is bracketed by a git snapshot of the folder (`cloud/tools.rs`: `git add -A` into Agora's own index
+  `.git/agora-changes.index`, `write-tree`; the person's index and stash stay untouched) and a
+  `git diff --relative` against it afterwards; the files it changed (path, added/modified/deleted, +/−, the
+  hunks, capped at 200 files / 20k chars per file / 100k per command) go on the tool part as `changes`
+  (`Done.changes`). `ChangesPanel.tsx` lists them per file as "Changed/Created/Deleted by a command" with
+  the command line; binary files without a diff.
+- Verified: unit tests `cloud::tools::tests::changes` (parsing) and `changes_in_git` (the scripts against a
+  real repo: modified/added/deleted, ignored files skipped, own index untouched, subfolder paths relative);
+  clippy, fmt, `npm run build`; the panel in Playwright with a faked chat (write, command with 4 files,
+  edit, a command that changed nothing).
+- Not tested: a real answer in a running VM (runner exec of the scripts).
+- Not covered: folders outside git; Agora Desktop dev containers (the app runs the tools, it would have to
+  do the same); a background command's changes are attributed to the next `run_command`; untracked big
+  files a command writes are hashed into the repo's objects (loose, unreferenced, removed by git gc).
