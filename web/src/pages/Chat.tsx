@@ -457,12 +457,14 @@ export function ChatPage({ me }: { me: Me }) {
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const reconnectTries = useRef(0)
 
-  async function run(path: string, body: unknown | undefined, knownId?: string) {
+  /** Reads an answer's stream; true once the server has the message (its `start` came, or it was known). */
+  async function run(path: string, body: unknown | undefined, knownId?: string): Promise<boolean> {
     const target = { current: knownId ?? null }
     if (knownId) setStreamingId(knownId)
     else setStarting(true)
     setError(null)
     let finished = false
+    let accepted = !!knownId
     // pieces of text come many times a second: they are applied together, a few times a second
     // at most, so a long chat isn't drawn again for every one
     const pending: StreamEvent[] = []
@@ -475,6 +477,7 @@ export function ChatPage({ me }: { me: Me }) {
     try {
       await streamEvents(path, body, (ev) => {
         if (ev.type === 'start') {
+          accepted = true
           setStarting(false)
           following.current.add(ev.assistantMessage.id)
         }
@@ -500,6 +503,7 @@ export function ChatPage({ me }: { me: Me }) {
       setStreamingId(null)
       setStarting(false)
     }
+    return accepted
   }
 
   function follow(messageId: string) {
@@ -564,10 +568,25 @@ export function ChatPage({ me }: { me: Me }) {
   // another chat: what broke off in the previous one is not reconnected
   useEffect(() => {
     brokeOff.current = false
+    setGivenBack(null)
   }, [id])
 
-  async function send(content: string, parentId: string | null, files: AttachmentIn[] = []) {
-    if (!model) return setError('No model is available to you yet. Ask an administrator to connect one.')
+  // a message the server didn't get (the connection broke, an error): back in the message box,
+  // to be copied or sent again
+  const [givenBack, setGivenBack] = useState<Queued | null>(null)
+  function giveBack(text: string, files: AttachmentIn[]) {
+    if (!text.trim() && !files.length) return
+    setGivenBack((r) => (r ? { text: [r.text, text].filter((t) => t.trim()).join('\n\n'), files: [...r.files, ...files] } : { text, files }))
+    setError((e) => `${e ?? 'The message could not be sent.'} Your message is back in the message box.`)
+  }
+
+  /** `keep`: a message the person typed, given back if the server doesn't get it */
+  async function send(content: string, parentId: string | null, files: AttachmentIn[] = [], keep = true) {
+    if (!model) {
+      setError('No model is available to you yet. Ask an administrator to connect one.')
+      if (keep) giveBack(content, files)
+      return
+    }
     const attachments = files.map(({ name, mediaType, data }) => ({ name, mediaType, data }))
     const body = { content, parentId, attachments, modelId: model.id, webSearch: webSearch && model.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: effortShown ? effort : null }
     if (!id) {
@@ -578,10 +597,11 @@ export function ChatPage({ me }: { me: Me }) {
         navigate(`/c/${chat.id}`, { state: { pending: { content, modelId: model.id, webSearch: body.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: body.effort } satisfies Pending } })
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
+        if (keep) giveBack(content, files)
       }
       return
     }
-    await run(`/chats/${id}/messages`, body)
+    if (!(await run(`/chats/${id}/messages`, body)) && keep) giveBack(content, files)
   }
 
   // a message typed on the start page, sent once the chat exists
@@ -589,9 +609,10 @@ export function ChatPage({ me }: { me: Me }) {
     const pending = (location.state as { pending?: Pending } | null)?.pending
     if (!id || !pending || !data.data || loadedFor.current !== id) return
     navigate(location.pathname, { replace: true, state: null })
-    const attachments = pendingFiles.map(({ name, mediaType, data }) => ({ name, mediaType, data }))
+    const files = pendingFiles
+    const attachments = files.map(({ name, mediaType, data }) => ({ name, mediaType, data }))
     pendingFiles = []
-    run(`/chats/${id}/messages`, { ...pending, parentId: null, attachments })
+    run(`/chats/${id}/messages`, { ...pending, parentId: null, attachments }).then((ok) => ok || giveBack(pending.content, files))
   }, [id, data.data, location.state]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function regenerate(assistant: Message) {
@@ -1005,7 +1026,7 @@ export function ChatPage({ me }: { me: Me }) {
               const last = path[path.length - 1]
               if (!busy && last?.role === 'assistant') {
                 stick.current = true
-                send('continue', last.id)
+                send('continue', last.id, [], false)
               }
               return { ok: `Sends "continue" whenever the answer stops, until ${clock(until)}` }
             },
@@ -1059,7 +1080,7 @@ export function ChatPage({ me }: { me: Me }) {
           if (!schedule) return { error: 'This chat has no schedule' }
           if (busy) return { error: 'Wait for the answer, or stop it first' }
           stick.current = true
-          send(schedule.prompt, lastId)
+          send(schedule.prompt, lastId, [], false)
           return
         }
         if (!id) {
@@ -1170,7 +1191,10 @@ export function ChatPage({ me }: { me: Me }) {
               commands={commands}
               onCommand={runCommand}
               notice={notice}
+              restore={givenBack}
+              onRestored={() => setGivenBack(null)}
             />
+            {error && <div className="banner error" style={{ marginTop: 16 }}>{error}</div>}
             {modelList.length === 0 && models.isSuccess && (
               <div className="banner" style={{ marginTop: 16 }}>No models are available to you yet. An administrator connects them under Administration → Models.</div>
             )}
@@ -1229,7 +1253,7 @@ export function ChatPage({ me }: { me: Me }) {
                     Sends “{clip(schedule.prompt, 80)}” {schedule.label}; next {clock(schedule.next)}.
                     {schedule.lastError && <span style={{ color: 'var(--danger)' }}> Last time: {schedule.lastError}</span>}
                   </span>
-                  <button className="btn small" disabled={busy || refreshing} onClick={() => { stick.current = true; send(schedule.prompt, lastId) }}>Run now</button>
+                  <button className="btn small" disabled={busy || refreshing} onClick={() => { stick.current = true; send(schedule.prompt, lastId, [], false) }}>Run now</button>
                   <button className="btn small" onClick={() => removeSchedule().catch((e) => setError(e instanceof Error ? e.message : String(e)))}>Remove</button>
                 </div>
               </div>
@@ -1276,6 +1300,8 @@ export function ChatPage({ me }: { me: Me }) {
               held={held}
               onUnqueue={(i) => setQueued((q) => q.filter((_, j) => j !== i))}
               onSendQueued={() => sendQueued()}
+              restore={givenBack}
+              onRestored={() => setGivenBack(null)}
             />
           </div>
         </>
@@ -1374,9 +1400,19 @@ function Composer(props: {
   held?: boolean
   onUnqueue?: (i: number) => void
   onSendQueued?: () => void
+  /** a message the server didn't get: put back in the box (before what was typed since) */
+  restore?: Queued | null
+  onRestored?: () => void
 }) {
   const [text, setText] = useState('')
   const [files, setFiles] = useState<AttachmentIn[]>([])
+  const { restore, onRestored } = props
+  useEffect(() => {
+    if (!restore) return
+    setText((t) => (t.trim() ? `${restore.text}\n\n${t}` : restore.text))
+    setFiles((f) => [...restore.files, ...f].slice(0, 8))
+    onRestored?.()
+  }, [restore]) // eslint-disable-line react-hooks/exhaustive-deps
   const [fileError, setFileError] = useState<string | null>(null)
   const picker = useRef<HTMLInputElement>(null)
   const sees = !!props.model?.vision

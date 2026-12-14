@@ -891,6 +891,19 @@ Server side of the design "running and sharing local model servers" (app side: A
 - Verified: `npm run build`; the chart looked at in a 1140 px screenshot (that is the new PNG).
 - Not redone: docs/agora-help.pdf (still the old chart and text).
 
+## 2026-12-14: A message that wasn't sent goes back into the message box
+
+- What: the composer empties when the person presses Enter; if the server then doesn't get the message
+  (the connection drops before the stream's `start`, an HTTP error, creating a new chat fails, no model),
+  `Chat.tsx` puts the text and attachments back in the box (before anything typed since) and the error
+  banner says so. `run()` now returns whether the server took the message. Automatic prompts (/continue,
+  /schedule "run") aren't given back. The start page now shows the error banner too (it showed none).
+- Verified: `npm run build`; Playwright on a throwaway DB with a mock model, requests broken with
+  `page.route`: new chat failing (connection reset), a chat message with the connection reset (text stays
+  after the reconnect too), a 500, then a normal send (box empties).
+- Not handled: if the connection breaks after the server saved the message but before `start` arrived,
+  the message is both in the thread (after the reconnect) and in the box.
+
 ## 2026-12-14: File changes panel shows what commands changed (cloud environments)
 
 - What: the panel only knew `write_file`/`edit_file` calls, so files a script, `sed`, a generator or
