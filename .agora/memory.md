@@ -89,3 +89,5 @@
 - File-changes panel check (2026-12-14): /tmp/pw/changes.mjs <base> <out.png> (fakes GET /api/chats/c1 incl. a
   run_command part with `changes`; fresh DB set up with t@example.com). Command changes come from git in cloud
   envs only (`cloud/tools.rs` snapshot/changes_since); Desktop would need the app to do the same.
+- Queue check (2026-12-17): /tmp/pw/queue.mjs (tab closed/reopened) + queue2.mjs (Stop → Send now), server 8791,
+  pg `agora-queue-pg` on 55450, mock /tmp/qtest/llm.py 18830 (slow echo). The queue lives in `queued_messages`.

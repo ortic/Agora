@@ -205,7 +205,9 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
         finished.cancel();
         h.publish(json!({ "type": "end" }));
         state.live.remove(&id);
-        // `/continue`: "continue" follows a little later
+        // what the person queued meanwhile goes out (if `finish` didn't send it already); `/continue`:
+        // "continue" follows a little later (unless the queue went first)
+        crate::queue::after_answer(state.clone(), user.clone(), client.clone(), chat_id);
         crate::routes::chats::after_answer(state, user, client, chat_id, id);
     });
     (hub, snap, seq, rx)
@@ -1556,6 +1558,8 @@ async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
         tracing::error!("storing the answer failed: {e}");
     }
     let _ = sqlx::query("UPDATE chats SET updated_at = now(), answered_at = now() WHERE id = $1").bind(job.chat_id).execute(&state.db).await;
+    // what the person queued meanwhile goes out now, not after the title below
+    crate::queue::after_answer(state.clone(), job.user.clone(), job.client.clone(), job.chat_id);
     if let Ok(msg) = crate::routes::chats::load_message(state, job.assistant_msg).await {
         hub.publish(json!({ "type": "done", "message": msg }));
     }

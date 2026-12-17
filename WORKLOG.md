@@ -922,3 +922,20 @@ Server side of the design "running and sharing local model servers" (app side: A
 - Not covered: folders outside git; Agora Desktop dev containers (the app runs the tools, it would have to
   do the same); a background command's changes are attributed to the next `run_command`; untracked big
   files a command writes are hashed into the repo's objects (loose, unreferenced, removed by git gc).
+
+### Chat: the queue is kept by the server (2026-12-17)
+
+- Messages typed while an answer is written are stored on the server (`queued_messages`, migration
+  0023) instead of the tab's sessionStorage, so closing the tab loses nothing. When the answer is
+  stored the server sends them together as one message (`queue.rs`, called from `chat::finish` and
+  after the job), with the model/options of the last one; after a restart pending queues go out.
+- Stop holds the queue (`chats.queue_held = 'stopped'`); a failed send holds it with the reason.
+  Routes: `POST /chats/{id}/queue` (`send: true` sends at once), `POST /chats/{id}/queue/send`,
+  `DELETE /chats/{id}/queue/{item}`; `GET /chats/{id}` returns `queue`. At most 20 per chat.
+- The page shows the server's queue and polls (1 s) while it is about to go out, following the answer
+  the server started.
+- Verified with a mock model: by API (tab gone, remove one, stop + send now, nothing running, model
+  disabled → held with reason, restart mid-answer); headless Chromium (/tmp/pw/queue.mjs: tab closed
+  and reopened, combined message streams on the new page; queue2.mjs: tab open, Stop → Send now).
+  fmt, clippy, tests pass.
+- Not covered: Android/desktop apps (they don't use this queue).

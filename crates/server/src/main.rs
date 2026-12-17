@@ -80,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
             let state = AppState::new(cli.config).await?;
             agora::chat::recover(&state).await?;
             agora::routes::chats::resume_continues(&state).await?;
+            agora::queue::resume(&state).await?;
             agora::maintenance::spawn(&state);
             agora::schedule::spawn(&state);
             agora::user_connectors::spawn(&state);

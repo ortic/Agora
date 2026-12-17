@@ -34,7 +34,7 @@ pub struct ChatRow {
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-const CHAT_COLUMNS: &str = "id, user_id, title, model_id, system_prompt, project_id, settings, leaf_id, pinned, created_at, updated_at, deleted_at";
+pub(crate) const CHAT_COLUMNS: &str = "id, user_id, title, model_id, system_prompt, project_id, settings, leaf_id, pinned, created_at, updated_at, deleted_at";
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -208,7 +208,8 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
     };
     let messages = load_messages(&state, id).await?;
     let live: Vec<Uuid> = messages.iter().filter(|m| m.status == "streaming" && state.live.contains_key(&m.id)).map(|m| m.id).collect();
-    Ok(Json(json!({ "chat": chat, "project": project, "messages": messages, "live": live })))
+    let queue = crate::queue::view(&state, id).await?;
+    Ok(Json(json!({ "chat": chat, "project": project, "messages": messages, "live": live, "queue": queue })))
 }
 
 #[derive(Deserialize)]
@@ -314,13 +315,13 @@ pub struct SendRequest {
     command: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentIn {
-    name: String,
-    media_type: String,
+    pub(crate) name: String,
+    pub(crate) media_type: String,
     /// base64
-    data: String,
+    pub(crate) data: String,
 }
 
 const MAX_ATTACHMENTS: usize = 8;
@@ -333,7 +334,7 @@ pub fn media_allowed(media_type: &str) -> bool {
 }
 
 /// Checks and decodes what was attached to a message.
-fn attachments(model: &crate::catalog::ModelRow, list: &[AttachmentIn]) -> ApiResult<Vec<(String, String, Vec<u8>)>> {
+pub(crate) fn attachments(model: &crate::catalog::ModelRow, list: &[AttachmentIn]) -> ApiResult<Vec<(String, String, Vec<u8>)>> {
     use base64::Engine;
     if list.is_empty() {
         return Ok(vec![]);
@@ -481,55 +482,13 @@ pub async fn send(
     let model = crate::catalog::for_user(&state, &user, model_id).await?;
     crate::usage::check(&state, &user, &settings).await?;
     let files = attachments(&model, &req.attachments)?;
-    let user_msg = new_id();
-    let assistant_msg = new_id();
     let mut tx = state.db.begin().await?;
-    let files: Vec<(Uuid, String, String, Vec<u8>)> = files.into_iter().map(|(name, kind, data)| (new_id(), name, kind, data)).collect();
-    let parts: Vec<Value> =
-        files.iter().map(|(fid, name, kind, data)| json!({ "type": "attachment", "id": fid, "name": name, "mediaType": kind, "size": data.len() })).collect();
-    sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, content, parts) VALUES ($1, $2, $3, 'user', $4, $5)")
-        .bind(user_msg)
-        .bind(id)
-        .bind(req.parent_id)
-        .bind(&content)
-        .bind(Value::Array(parts))
-        .execute(&mut *tx)
-        .await?;
-    for (fid, name, kind, data) in &files {
-        sqlx::query("INSERT INTO attachments (id, message_id, name, media_type, size_bytes, data) VALUES ($1, $2, $3, $4, $5, $6)")
-            .bind(fid)
-            .bind(user_msg)
-            .bind(name)
-            .bind(kind)
-            .bind(data.len() as i32)
-            .bind(data)
-            .execute(&mut *tx)
-            .await?;
-    }
-    sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, model_id, model_name, status, created_at) VALUES ($1, $2, $3, 'assistant', $4, $5, 'streaming', now() + interval '1 millisecond')")
-        .bind(assistant_msg)
-        .bind(id)
-        .bind(user_msg)
-        .bind(model.id)
-        .bind(&model.model)
-        .execute(&mut *tx)
-        .await?;
+    let (user_msg, assistant_msg, files) = insert_turn(&mut tx, id, req.parent_id, &content, files, &model).await?;
     let web = req.web_search.unwrap_or(false);
-    let mut chat_settings = chat.settings.as_object().cloned().unwrap_or_default();
-    chat_settings.insert("webSearch".into(), json!(web));
     let knowledge = req.knowledge.unwrap_or(false);
-    chat_settings.insert("knowledge".into(), json!(knowledge));
     let mcp = req.mcp.unwrap_or(false);
-    chat_settings.insert("mcp".into(), json!(mcp));
     let cloud = req.cloud.unwrap_or(false) || req.desktop.as_ref().is_some_and(|d| d.cloud);
-    chat_settings.insert("cloud".into(), json!(cloud));
-    sqlx::query("UPDATE chats SET leaf_id = $2, model_id = $3, settings = $4, updated_at = now() WHERE id = $1")
-        .bind(id)
-        .bind(assistant_msg)
-        .bind(model.id)
-        .bind(Value::Object(chat_settings))
-        .execute(&mut *tx)
-        .await?;
+    set_leaf(&mut tx, &chat, assistant_msg, &model, web, knowledge, mcp, cloud).await?;
     tx.commit().await?;
     let full = settings.audit_content == "full";
     audit::log(
@@ -548,6 +507,78 @@ pub async fn send(
     let command = command.map(String::from);
     stream_answer(&state, user, client, settings, &chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, req.effort, title_after, desktop, command)
         .await
+}
+
+/// Writes the person's message (with its files) after `parent` and the answer's placeholder after
+/// it; the ids of both and the files as stored.
+pub(crate) async fn insert_turn(
+    tx: &mut sqlx::PgConnection,
+    chat_id: Uuid,
+    parent: Option<Uuid>,
+    content: &str,
+    files: Vec<(String, String, Vec<u8>)>,
+    model: &crate::catalog::ModelRow,
+) -> ApiResult<(Uuid, Uuid, Vec<(Uuid, String, String, Vec<u8>)>)> {
+    let user_msg = new_id();
+    let assistant_msg = new_id();
+    let files: Vec<(Uuid, String, String, Vec<u8>)> = files.into_iter().map(|(name, kind, data)| (new_id(), name, kind, data)).collect();
+    let parts: Vec<Value> =
+        files.iter().map(|(fid, name, kind, data)| json!({ "type": "attachment", "id": fid, "name": name, "mediaType": kind, "size": data.len() })).collect();
+    sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, content, parts) VALUES ($1, $2, $3, 'user', $4, $5)")
+        .bind(user_msg)
+        .bind(chat_id)
+        .bind(parent)
+        .bind(content)
+        .bind(Value::Array(parts))
+        .execute(&mut *tx)
+        .await?;
+    for (fid, name, kind, data) in &files {
+        sqlx::query("INSERT INTO attachments (id, message_id, name, media_type, size_bytes, data) VALUES ($1, $2, $3, $4, $5, $6)")
+            .bind(fid)
+            .bind(user_msg)
+            .bind(name)
+            .bind(kind)
+            .bind(data.len() as i32)
+            .bind(data)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO messages (id, chat_id, parent_id, role, model_id, model_name, status, created_at) VALUES ($1, $2, $3, 'assistant', $4, $5, 'streaming', now() + interval '1 millisecond')")
+        .bind(assistant_msg)
+        .bind(chat_id)
+        .bind(user_msg)
+        .bind(model.id)
+        .bind(&model.model)
+        .execute(&mut *tx)
+        .await?;
+    Ok((user_msg, assistant_msg, files))
+}
+
+/// The chat goes on at the new answer, with the model and tools it was asked with.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn set_leaf(
+    tx: &mut sqlx::PgConnection,
+    chat: &ChatRow,
+    assistant_msg: Uuid,
+    model: &crate::catalog::ModelRow,
+    web: bool,
+    knowledge: bool,
+    mcp: bool,
+    cloud: bool,
+) -> ApiResult<()> {
+    let mut chat_settings = chat.settings.as_object().cloned().unwrap_or_default();
+    chat_settings.insert("webSearch".into(), json!(web));
+    chat_settings.insert("knowledge".into(), json!(knowledge));
+    chat_settings.insert("mcp".into(), json!(mcp));
+    chat_settings.insert("cloud".into(), json!(cloud));
+    sqlx::query("UPDATE chats SET leaf_id = $2, model_id = $3, settings = $4, updated_at = now() WHERE id = $1")
+        .bind(chat.id)
+        .bind(assistant_msg)
+        .bind(model.id)
+        .bind(Value::Object(chat_settings))
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -655,7 +686,7 @@ async fn stream_answer(
 }
 
 /// What an answer needs (with the cloud environment, when it was asked for).
-async fn answer_job(
+pub(crate) async fn answer_job(
     state: &AppState,
     user: User,
     client: Client,
@@ -873,9 +904,14 @@ pub async fn follow(State(state): State<AppState>, CurrentUser(user): CurrentUse
 
 /// `POST /api/messages/{id}/stop`
 pub async fn stop(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
-    match state.live.get(&id) {
-        Some(l) if l.user_id == user.id => {
-            l.cancel.cancel();
+    let live = state.live.get(&id).map(|l| (l.user_id, l.cancel.clone()));
+    match live {
+        Some((owner, cancel)) if owner == user.id => {
+            // what was queued waits for the person (before the answer ends and would send it)
+            if let Ok(m) = load_message(&state, id).await {
+                crate::queue::hold(&state, m.chat_id, "stopped").await;
+            }
+            cancel.cancel();
             Ok(StatusCode::NO_CONTENT)
         }
         Some(_) => Err(ApiError::NotFound("message")),

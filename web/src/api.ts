@@ -101,6 +101,25 @@ export interface ChatData {
   messages: Message[]
   /** answers being written right now, to be followed */
   live: string[]
+  /** messages typed while an answer is written: the server sends them when it ends */
+  queue?: QueueInfo
+}
+
+/** A message waiting in a chat's queue (its files without their content). */
+export interface QueuedItem {
+  id: string
+  text: string
+  files: { name: string; mediaType: string; size: number }[]
+}
+export interface QueueInfo {
+  items: QueuedItem[]
+  /** why they wait for the person instead of going out ('stopped': the answer was stopped) */
+  held: string | null
+}
+/** What a change to the queue answers: the queue, and whether an answer was started for it. */
+export interface QueueChange {
+  queue: QueueInfo
+  started: boolean
 }
 
 export interface Me {

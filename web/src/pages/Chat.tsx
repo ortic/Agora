@@ -38,7 +38,7 @@ import {
   FileDiff,
 } from 'lucide-react'
 import { cachedChat, cachedChatNow, keepChat } from '../chatCache'
-import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ChatData, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo, type ScheduleInfo } from '../api'
+import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ChatData, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo, type ScheduleInfo, type QueuedItem, type QueueInfo, type QueueChange } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { CloudMenu } from '../components/CloudMenu'
 import { ChangesPanel, fileChanges } from '../components/ChangesPanel'
@@ -47,44 +47,6 @@ import { conversationTurn, dictationProblem, endConversation, getSpeechPrefs, ho
 
 /** files of a message typed on the start page, until its chat exists (too large for the router's state) */
 let pendingFiles: AttachmentIn[] = []
-
-/** what is queued in each chat: kept while the person looks at another chat, and (if it fits) across a reload */
-interface ChatQueue {
-  queued: Queued[]
-  held: boolean
-}
-const queues = new Map<string, ChatQueue>()
-const queueKey = (chat: string) => `agora.queue.${chat}`
-function loadQueue(chat: string | undefined): ChatQueue {
-  if (!chat) return { queued: [], held: false }
-  const q = queues.get(chat)
-  if (q) return q
-  try {
-    const stored = sessionStorage.getItem(queueKey(chat))
-    if (stored) return JSON.parse(stored) as ChatQueue
-  } catch {
-    // nothing stored, or unreadable
-  }
-  return { queued: [], held: false }
-}
-function saveQueue(chat: string | undefined, q: ChatQueue) {
-  if (!chat) return
-  if (!q.queued.length) {
-    queues.delete(chat)
-    try {
-      sessionStorage.removeItem(queueKey(chat))
-    } catch {
-      // storage unavailable
-    }
-    return
-  }
-  queues.set(chat, q)
-  try {
-    sessionStorage.setItem(queueKey(chat), JSON.stringify(q))
-  } catch {
-    // too large (attachments) or unavailable: kept in memory only
-  }
-}
 
 /** Where the person was reading in a chat: kept for the tab, so a page the phone reloads in the background comes back there. */
 interface ReadPos {
@@ -141,7 +103,7 @@ export interface Command {
 }
 export type CommandResult = { ok?: string; error?: string } | void
 
-/** A message typed while an answer was being written: sent when it is done. */
+/** A message with its files (one given back to the message box). */
 interface Queued {
   text: string
   files: AttachmentIn[]
@@ -246,10 +208,14 @@ export function ChatPage({ me }: { me: Me }) {
     const t = setTimeout(() => setNotice(null), notice.error ? 6000 : 3500)
     return () => clearTimeout(t)
   }, [notice])
-  // messages typed while an answer is written; held after the person stopped the answer
-  // (the page is mounted once per chat: see App.tsx)
-  const [queued, setQueued] = useState<Queued[]>(() => loadQueue(id).queued)
-  const [held, setHeld] = useState(() => loadQueue(id).held)
+  // messages typed while an answer is written, kept by the server (which sends them when it ends);
+  // held: why they wait for the person instead (the page is mounted once per chat: see App.tsx)
+  const [queued, setQueued] = useState<QueuedItem[]>([])
+  const [held, setHeld] = useState<string | null>(null)
+  const setQueue = (q: QueueInfo | undefined) => {
+    setQueued(q?.items ?? [])
+    setHeld(q?.held ?? null)
+  }
   // `/continue`: until when "continue" follows every answer (the server sends it)
   const [continueFor, setContinueFor] = useState<{ chat: string; until: string } | null>(null)
   // `/schedule`: the chat's prompt is sent on a schedule (by the server)
@@ -362,6 +328,7 @@ export function ChatPage({ me }: { me: Me }) {
     setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
     setScheduleFor(c.settings.schedule ? { chat: c.id, s: c.settings.schedule } : null)
     if (!fresh) return
+    setQueue(fresh.queue)
     for (const live of fresh.live) follow(live)
     markRead(c.id)
     if (userId) keepChat(userId, fresh)
@@ -621,8 +588,8 @@ export function ChatPage({ me }: { me: Me }) {
   }
 
   function stop() {
-    // what was queued waits until the person sends it
-    if (queued.length) setHeld(true)
+    // what was queued waits until the person sends it (the server holds it too)
+    if (queued.length) setHeld('stopped')
     // stopping by hand ends /continue too
     if (continueActive) setContinue(null).then(() => setNotice({ text: 'Stopped; /continue is off' }), () => {})
     const live = streamingId ?? (lastAssistant?.status === 'streaming' ? lastAssistant.id : null)
@@ -836,44 +803,57 @@ export function ChatPage({ me }: { me: Me }) {
     const t = setInterval(() => setNow(Date.now()), 15_000)
     return () => clearInterval(t)
   }, [continueUntil])
-  // with /continue on, the server sends "continue" when an answer ends, and with a schedule its
-  // prompt: follow what it starts (a schedule's runs are rarer: checked less often)
-  useEffect(() => {
-    if ((!continueActive && !schedule) || busy || !id) return
-    const t = setInterval(async () => {
-      try {
-        const d = await api.get<ChatData>(`/chats/${id}`)
-        if (shownId.current !== id) return
-        const c = d.chat
-        setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
-        setScheduleFor(c.settings.schedule ? { chat: c.id, s: c.settings.schedule } : null)
-        if (!d.live.length) return
-        setMessages(Object.fromEntries(d.messages.map((m) => [m.id, m])))
-        setLeafId(c.leafId)
-        stick.current = true
-        for (const live of d.live) follow(live)
-      } catch {
-        // tried again on the next tick
-      }
-    }, continueActive ? 4000 : 20_000)
-    return () => clearInterval(t)
-  }, [continueActive, !!schedule, busy, id]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // the queue stays with its chat
-  useEffect(() => saveQueue(id, { queued, held }), [id, queued, held])
-  // what was queued goes out (as one message) when the answer is done
-  const sendQueued = (more?: Queued) => {
-    const all = more ? [...queued, more] : queued
-    if (!all.length) return
-    setQueued([])
-    setHeld(false)
+  /** Loads the chat again and follows what the server started in it (`/continue`, a schedule, the queue). */
+  async function pickUp() {
+    const chatId = id
+    if (!chatId) return
+    const d = await api.get<ChatData>(`/chats/${chatId}`)
+    if (shownId.current !== chatId) return
+    const c = d.chat
+    setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
+    setScheduleFor(c.settings.schedule ? { chat: c.id, s: c.settings.schedule } : null)
+    setQueue(d.queue)
+    // (an answer it started may be done already)
+    if (!d.live.length && c.leafId === leafRef.current) return
+    // (decided now: `follow` below adds the answers it reads before the update runs)
+    const loaded = Object.fromEntries(d.messages.filter((m) => !following.current.has(m.id)).map((m) => [m.id, m]))
+    setMessages((ms) => ({ ...ms, ...loaded }))
+    setLeafId(c.leafId)
     stick.current = true
-    send(all.map((q) => q.text).filter((t) => t.trim()).join('\n\n'), lastId, all.flatMap((q) => q.files))
+    for (const live of d.live) follow(live)
   }
+  // with /continue on, the server sends "continue" when an answer ends, with a schedule its prompt,
+  // and what was queued: follow what it starts (a schedule's runs are rarer: checked less often)
+  // (the queue goes out as soon as the answer is stored, while its stream may still bring the title)
+  const queueGoes = queued.length > 0 && !held && !starting && lastAssistant?.status !== 'streaming'
+  const poll = queueGoes || ((continueActive || !!schedule) && !busy)
   useEffect(() => {
-    // (not before the chat is loaded: it is answered where it stands)
-    if (!busy && !held && queued.length && id && lastId && loadedFor.current === id) sendQueued()
-  }, [busy, held, queued, id, lastId, refreshing]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!poll || !id) return
+    const t = setInterval(() => pickUp().catch(() => {}), queueGoes ? 1000 : continueActive ? 4000 : 20_000)
+    return () => clearInterval(t)
+  }, [poll, queueGoes, continueActive, id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the queue is kept by the server, which sends it (as one message) when the answer is done
+  const queueChanged = (r: QueueChange) => {
+    setQueue(r.queue)
+    if (r.started) {
+      stick.current = true
+      pickUp().catch(() => {})
+    }
+  }
+  const queueFailed = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
+  /** `now`: send what waits at once (it was held) */
+  function enqueue(text: string, files: AttachmentIn[], now = false) {
+    if (!id) return
+    const attachments = files.map(({ name, mediaType, data }) => ({ name, mediaType, data }))
+    const body = { content: text, attachments, modelId: model?.id, webSearch: webSearch && !!model?.webSearch, knowledge: useKnowledge, mcp: useMcp, cloud: useCloud, effort: effortShown ? effort : null, send: now }
+    api.post<QueueChange>(`/chats/${id}/queue`, body).then(queueChanged, (e) => {
+      queueFailed(e)
+      giveBack(text, files)
+    })
+  }
+  const sendQueued = () => id && api.post<QueueChange>(`/chats/${id}/queue/send`).then(queueChanged, queueFailed)
+  const unqueue = (item: QueuedItem) => id && api.del<QueueChange>(`/chats/${id}/queue/${item.id}`).then(queueChanged, queueFailed)
 
   // the chat as it is when the person leaves it (or an answer ends) opens at once next time
   const keepRef = useRef<() => void>(() => {})
@@ -1287,8 +1267,8 @@ export function ChatPage({ me }: { me: Me }) {
               busy={busy}
               onSend={(t, f) => {
                 // (the copy kept here may be behind the server: sent once the chat has loaded)
-                if (busy || refreshing) return setQueued((q) => [...q, { text: t, files: f }])
-                if (queued.length) return sendQueued({ text: t, files: f })
+                if (busy || refreshing) return enqueue(t, f)
+                if (queued.length) return enqueue(t, f, true)
                 stick.current = true
                 send(t, lastId, f)
               }}
@@ -1298,7 +1278,7 @@ export function ChatPage({ me }: { me: Me }) {
               notice={notice}
               queued={queued}
               held={held}
-              onUnqueue={(i) => setQueued((q) => q.filter((_, j) => j !== i))}
+              onUnqueue={(i) => queued[i] && unqueue(queued[i])}
               onSendQueued={() => sendQueued()}
               restore={givenBack}
               onRestored={() => setGivenBack(null)}
@@ -1396,8 +1376,8 @@ function Composer(props: {
   onCommand: (c: Command, arg: string) => void
   notice: { text: string; error?: boolean } | null
   /** messages waiting for the answer to end; held: it was stopped, they wait for the person */
-  queued?: Queued[]
-  held?: boolean
+  queued?: QueuedItem[]
+  held?: string | null
   onUnqueue?: (i: number) => void
   onSendQueued?: () => void
   /** a message the server didn't get: put back in the box (before what was typed since) */
@@ -1540,7 +1520,7 @@ function Composer(props: {
       {!!props.queued?.length && (
         <div className="queued" aria-label="Queued messages">
           {props.queued.map((q, i) => (
-            <div key={i} className="queued-item">
+            <div key={q.id} className="queued-item">
               <span className="grow">{q.text || `${q.files.length} file(s)`}</span>
               <button className="icon-btn" title="Don't send it" aria-label="Don't send it" onClick={() => props.onUnqueue?.(i)}>
                 <X size={13} />
@@ -1549,7 +1529,7 @@ function Composer(props: {
           ))}
           <div className="row" style={{ gap: 8, fontSize: 12.5 }}>
             <span className="faint grow">
-              {props.held ? 'The answer was stopped: these wait for you.' : props.queued.length === 1 ? 'Sent when the answer is done.' : 'Sent together when the answer is done.'}
+              {props.held === 'stopped' ? 'The answer was stopped: these wait for you.' : props.held ? `Not sent (${props.held}): these wait for you.` : props.queued.length === 1 ? 'Sent when the answer is done.' : 'Sent together when the answer is done.'}
             </span>
             {props.held && !props.busy && <button className="btn small" onClick={props.onSendQueued}>Send now</button>}
           </div>
