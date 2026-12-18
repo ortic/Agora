@@ -418,7 +418,7 @@ pub struct SessionTool {
 }
 
 /// The project the app has open, as it describes it.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Workspace {
     pub name: String,
@@ -433,7 +433,7 @@ pub struct Workspace {
 }
 
 /// What the app asks for with a message: which of its tools this answer may use.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Wanted {
     pub code: bool,

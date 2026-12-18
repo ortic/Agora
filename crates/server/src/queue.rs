@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::app::{AppState, new_id};
 use crate::audit;
-use crate::auth::{Client, CurrentUser, User};
+use crate::auth::{Client, CurrentUser, MaybeDevice, User};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::chats::{self, AttachmentIn, CHAT_COLUMNS, ChatRow, MAX_MESSAGE_CHARS};
 
@@ -59,6 +59,9 @@ pub struct QueueRequest {
     mcp: Option<bool>,
     cloud: Option<bool>,
     effort: Option<String>,
+    /// from the desktop app: which tools on the person's computer the answer may use (if the app
+    /// is still connected when it goes out)
+    desktop: Option<crate::desktop::Wanted>,
     /// send the queue now, also when it waits for the person
     #[serde(default)]
     send: bool,
@@ -69,6 +72,7 @@ pub struct QueueRequest {
 pub async fn add(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
+    MaybeDevice(device): MaybeDevice,
     client: Client,
     Path(id): Path<Uuid>,
     Json(req): Json<QueueRequest>,
@@ -92,8 +96,10 @@ pub async fn add(
         let model = crate::catalog::for_user(&state, &user, model_id).await?;
         chats::attachments(&model, &req.attachments)?;
     }
-    let options =
-        json!({ "modelId": req.model_id, "webSearch": req.web_search, "knowledge": req.knowledge, "mcp": req.mcp, "cloud": req.cloud, "effort": req.effort });
+    let cloud = req.cloud.unwrap_or(false) || req.desktop.as_ref().is_some_and(|d| d.cloud);
+    let desktop = device.zip(req.desktop.as_ref());
+    let options = json!({ "modelId": req.model_id, "webSearch": req.web_search, "knowledge": req.knowledge, "mcp": req.mcp, "cloud": cloud, "effort": req.effort,
+                          "device": desktop.map(|d| d.0), "desktop": desktop.map(|d| d.1) });
     sqlx::query("INSERT INTO queued_messages (id, chat_id, content, attachments, options, created_at) VALUES ($1, $2, $3, $4, $5, clock_timestamp())")
         .bind(new_id())
         .bind(id)
@@ -225,8 +231,15 @@ pub async fn drain(state: &AppState, user: User, client: Client, chat_id: Uuid) 
     .await;
     let title_after = chat.leaf_id.is_none() && chat.title == "New chat";
     let effort = options["effort"].as_str().map(String::from);
+    // the tools of the desktop app it was typed in, while that is connected
+    let device = options["device"].as_str().and_then(|s| s.parse::<Uuid>().ok());
+    let wanted = serde_json::from_value::<crate::desktop::Wanted>(options["desktop"].clone()).ok();
+    let desktop = match (device, wanted) {
+        (Some(d), Some(w)) => crate::desktop::session(state, &user, d, &w).await,
+        _ => None,
+    };
     let job =
-        chats::answer_job(state, user, client, settings, &chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, effort, title_after, None, None)
+        chats::answer_job(state, user, client, settings, &chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, effort, title_after, desktop, None)
             .await;
     crate::chat::start(job);
     Ok(true)

@@ -939,3 +939,11 @@ Server side of the design "running and sharing local model servers" (app side: A
   and reopened, combined message streams on the new page; queue2.mjs: tab open, Stop → Send now).
   fmt, clippy, tests pass.
 - Not covered: Android/desktop apps (they don't use this queue).
+
+### Queue: the desktop app's tools go with a queued message (2026-12-18)
+
+- `POST /chats/{id}/queue` keeps the device and its `desktop` choice (code, browser, connectors); when the
+  queue goes out the answer gets those tools if the app is still connected. The Android and desktop apps
+  now use the server's queue (their in-memory queue stays as a fallback for older servers).
+- Verified by API: desktop- and Android-format requests are stored and sent together. Not covered: a
+  signed-in device (tools reaching the queued answer).
