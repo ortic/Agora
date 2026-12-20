@@ -199,6 +199,8 @@ export interface ProjectSummary {
   owner: string
   /** the person's own chats in it */
   chats: number
+  /** when the person's own chats in it were last active (null: none yet) */
+  lastChatAt: string | null
   files: number
   /** new chats of the person's start with Server on */
   cloudDefault: boolean

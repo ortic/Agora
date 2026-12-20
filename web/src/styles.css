@@ -229,6 +229,14 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
 .menu.right { left: auto; right: 0; }
 .project-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 18px; }
 .project-hero p { margin: 0; font-size: 13px; }
+.recent-projects { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 100%; margin: 2px 0; }
+.recent-project {
+  font: inherit; font-size: 12.5px; font-weight: 500; padding: 3px 11px; border-radius: 99px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--bg-soft); color: var(--text-soft);
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.recent-project:hover { border-color: var(--border-strong); color: var(--text); }
+.recent-project.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .project-menu.hero { max-width: 100%; }
 .project-pick.hero, .project-menu.hero > .btn { height: 40px; padding: 0 14px; font-size: 15px; font-weight: 500; border-radius: 10px; }
 .project-menu.hero > .btn:not(.on) { border-style: dashed; color: var(--text-soft); }

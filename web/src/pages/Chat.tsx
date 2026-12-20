@@ -1136,6 +1136,7 @@ export function ChatPage({ me }: { me: Me }) {
             {projectHero ? (
               <div className="project-hero">
                 <ProjectMenu projects={projects.data ?? []} current={projectId} currentName={projectName} onPick={pickProject} hero />
+                <RecentProjects projects={projects.data ?? []} current={projectId} onPick={pickProject} />
                 <p className="muted">
                   {projectName ? (
                     <>Its <Link to={`/projects/${projectId}`}>instructions and files</Link> go with every answer.</>
@@ -2319,6 +2320,36 @@ function ProjectMenu({ projects, current, currentName, onPick, hero }: { project
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+/** Projects shown as buttons on the start page. */
+const RECENT_PROJECTS = 5
+
+/** The projects the person chatted in last, one click to start the new chat in one (again: without it). */
+function RecentProjects({ projects, current, onPick }: { projects: ProjectSummary[]; current: string | null; onPick: (id: string | null) => void }) {
+  const recent = projects
+    .filter((p) => p.lastChatAt)
+    .sort((a, b) => b.lastChatAt!.localeCompare(a.lastChatAt!))
+    .slice(0, RECENT_PROJECTS)
+  if (recent.length === 0) return null
+  return (
+    <div className="recent-projects" role="group" aria-label="Recent projects">
+      {recent.map((p) => {
+        const on = p.id === current
+        return (
+          <button
+            key={p.id}
+            className={`recent-project${on ? ' on' : ''}`}
+            aria-pressed={on}
+            title={on ? 'Start the chat without a project' : `Start the chat in ${p.name}`}
+            onClick={() => onPick(on ? null : p.id)}
+          >
+            {p.name}
+          </button>
+        )
+      })}
     </div>
   )
 }

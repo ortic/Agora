@@ -210,24 +210,40 @@ pub async fn set_prefs(
 /// `GET /api/projects`: the person's projects and those shared with them.
 pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>, String, i64, i64, bool, Option<Uuid>, Option<Uuid>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT p.id, p.user_id, p.name, p.description, p.access, p.updated_at, u.name,
-                (SELECT count(*) FROM chats c WHERE c.project_id = p.id AND c.user_id = $1 AND c.deleted_at IS NULL),
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+        String,
+        i64,
+        Option<chrono::DateTime<chrono::Utc>>,
+        i64,
+        bool,
+        Option<Uuid>,
+        Option<Uuid>,
+    )> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT p.id, p.user_id, p.name, p.description, p.access, p.updated_at, u.name,
+                c.n, c.last,
                 (SELECT count(*) FROM project_files f WHERE f.project_id = p.id),
                 coalesce((SELECT pp.cloud_default FROM project_prefs pp WHERE pp.project_id = p.id AND pp.user_id = $1), false),
                 p.env_id, (SELECT pp.env_id FROM project_prefs pp WHERE pp.project_id = p.id AND pp.user_id = $1)
-           FROM projects p JOIN users u ON u.id = p.user_id WHERE {VISIBLE} ORDER BY lower(p.name), p.id"
-        )))
-        .bind(user.id)
-        .fetch_all(&state.db)
-        .await?;
+           FROM projects p JOIN users u ON u.id = p.user_id
+           CROSS JOIN LATERAL (SELECT count(*) AS n, max(c.updated_at) AS last FROM chats c
+                WHERE c.project_id = p.id AND c.user_id = $1 AND c.deleted_at IS NULL) c
+          WHERE {VISIBLE} ORDER BY lower(p.name), p.id"
+    )))
+    .bind(user.id)
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(json!(
         rows.into_iter()
-            .map(|(id, owner_id, name, description, access, updated, owner, chats, files, cloud_default, env, my_env)| json!({
+            .map(|(id, owner_id, name, description, access, updated, owner, chats, last_chat, files, cloud_default, env, my_env)| json!({
                 "id": id, "name": name, "description": description, "access": access, "updatedAt": updated,
-                "mine": owner_id == user.id, "owner": owner, "chats": chats, "files": files, "cloudDefault": cloud_default,
-                "envId": env, "myEnvId": my_env,
+                "mine": owner_id == user.id, "owner": owner, "chats": chats, "lastChatAt": last_chat, "files": files,
+                "cloudDefault": cloud_default, "envId": env, "myEnvId": my_env,
             }))
             .collect::<Vec<_>>()
     )))

@@ -947,3 +947,12 @@ Server side of the design "running and sharing local model servers" (app side: A
   now use the server's queue (their in-memory queue stays as a fallback for older servers).
 - Verified by API: desktop- and Android-format requests are stored and sent together. Not covered: a
   signed-in device (tools reaching the queued answer).
+
+### Recent projects on the start page (2026-12-20)
+
+- `GET /api/projects` gives `lastChatAt` (latest `updated_at` of the person's own chats in the project).
+  The new-chat page shows the five most recently used projects as buttons below the project menu; a
+  click starts the chat in that project, a click on the chosen one goes back to no project.
+- Verified: web build, fmt, clippy; headless Chromium on a fresh DB with chats in 3 of 4 projects
+  (buttons in recency order, project without chats left out, click selects the project). Not covered:
+  Android/desktop apps.
