@@ -146,7 +146,7 @@ export interface ModelInfo {
   model: string
   description: string | null
   provider: string
-  kind: 'anthropic' | 'openai'
+  kind: 'anthropic' | 'openai' | 'claude_code'
   contextWindow: number | null
   inputPrice: number
   outputPrice: number
@@ -255,7 +255,7 @@ export interface Chat {
   modelId: string | null
   systemPrompt: string | null
   projectId: string | null
-  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; /** the cloud environment the chat works in */ cloudEnv?: string | null; effort?: string; /** `/continue` is on until then (ISO time) */ continueUntil?: string | null; schedule?: ScheduleInfo | null }
+  settings: { webSearch?: boolean; knowledge?: boolean; mcp?: boolean; cloud?: boolean; /** the cloud environment the chat works in */ cloudEnv?: string | null; effort?: string | null; /** `/continue` is on until then (ISO time) */ continueUntil?: string | null; schedule?: ScheduleInfo | null }
   leafId: string | null
   pinned: boolean
   createdAt: string

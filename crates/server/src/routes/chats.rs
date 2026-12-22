@@ -704,8 +704,11 @@ pub(crate) async fn answer_job(
     desktop: Option<crate::desktop::Session>,
     command: Option<String>,
 ) -> Job {
-    let effort =
-        effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")).or_else(|| chat.settings["effort"].as_str().map(String::from));
+    // the chat's own level was chosen for a Claude model: other models may refuse it
+    let takes_effort = matches!(model.kind(), crate::llm::Kind::Anthropic | crate::llm::Kind::ClaudeCode) && model.cap("reasoning");
+    let effort = effort
+        .or_else(|| chat.settings["effort"].as_str().filter(|_| takes_effort).map(String::from))
+        .filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max"));
     let project = crate::routes::projects::context(state, &user, chat.project_id).await;
     // the code tools in the cloud environment (none for a summary of the conversation)
     let wants_cloud = cloud && command.is_none() && model.cap("tools");

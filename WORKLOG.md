@@ -956,3 +956,13 @@ Server side of the design "running and sharing local model servers" (app side: A
 - Verified: web build, fmt, clippy; headless Chromium on a fresh DB with chats in 3 of 4 projects
   (buttons in recency order, project without chats left out, click selects the project). Not covered:
   Android/desktop apps.
+
+### `/effort` for Claude Code models, and kept with the chat (2026-12-23)
+
+- The effort menu and `/effort` are offered for models that answer through Claude Code too (the server
+  already passed `--effort` on). `/effort` opens the list of levels.
+- A level chosen in an existing chat is saved in its settings: it was lost on reload, and `default` fell
+  back to the level the chat was started with. The saved level is only used for Claude models that think.
+- Verified: web build, fmt, clippy, tests; headless Chromium with a stand-in `claude` logging its arguments
+  (high, max after a reload, default after a reload, a wrong level). Not tested: the real Claude Code,
+  switching to an OpenAI-compatible model; Android/desktop apps not looked at.

@@ -70,7 +70,7 @@ export function Chatting({ me }: { me: Me }) {
               {' '}The voice, the language, and whether every answer is read by itself are under <Link to="/settings">Settings &amp; usage → Speech</Link>.
             </li>
           )}
-          <li><b>Effort:</b> for models that think before answering, how hard they think. More effort gives better answers to hard questions and costs more.</li>
+          <li><b>Effort:</b> for models that think before answering, how hard they think; also with <code>/effort high</code> in the message box. More effort gives better answers to hard questions and costs more.</li>
           {me.allowUserSystemPrompt && <li><b>Instructions for a chat:</b> the sliders icon above the conversation holds instructions that apply to that chat only.</li>}
         </ul>
       </Section>

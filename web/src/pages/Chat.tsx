@@ -351,7 +351,7 @@ export function ChatPage({ me }: { me: Me }) {
   const model = modelList.find((m) => m.id === modelId) ?? modelList.find((m) => m.id === me.defaultModelId) ?? modelList[0]
   // servers an administrator limited to other models aren't offered to this one
   const servers = connectedServers.filter((s) => !s.modelIds?.length || (!!model && s.modelIds.includes(model.id)))
-  const effortShown = model?.kind === 'anthropic' && model.reasoning
+  const effortShown = (model?.kind === 'anthropic' || model?.kind === 'claude_code') && model.reasoning
   // on by default once something is connected
   const useKnowledge = sources.length > 0 && !!model?.tools && (knowledge ?? true)
   const useMcp = servers.length > 0 && !!model?.tools && (mcpOn ?? true)
@@ -867,6 +867,11 @@ export function ChatPage({ me }: { me: Me }) {
   }, [busy])
   useEffect(() => () => keepRef.current(), [])
 
+  // kept with the chat, so that it holds after a reload and for answers without a browser (/schedule)
+  const chooseEffort = (e: string | null) => {
+    setEffort(e)
+    if (id) api.patch(`/chats/${id}`, { settings: { effort: e } }).catch((x) => setError(x instanceof Error ? x.message : String(x)))
+  }
   const newChat = () => {
     const carry: Carry = { modelId: model?.id ?? null, webSearch, knowledge, mcp: mcpOn, cloud: cloudOn, effort }
     navigate(projectId ? `/?project=${projectId}` : '/', { state: { carry } })
@@ -896,12 +901,13 @@ export function ChatPage({ me }: { me: Me }) {
       ? [{
           name: 'effort',
           hint: '<level>',
-          description: `How hard the model thinks (now ${effort ?? 'default'})`,
+          description: `How hard the model thinks (now ${effort ?? model?.effort ?? 'default'})`,
           options: ['default', ...EFFORTS].map((e) => ({ value: e, label: e })),
           run: (arg: string) => {
             const e = arg.trim().toLowerCase()
+            if (!e) return { ok: `Effort: ${effort ?? model?.effort ?? 'default'}` }
             if (e !== 'default' && !EFFORTS.includes(e)) return { error: `Effort is one of: default, ${EFFORTS.join(', ')}` }
-            setEffort(e === 'default' ? null : e)
+            chooseEffort(e === 'default' ? null : e)
             return { ok: `Effort: ${e}` }
           },
         }]
@@ -1163,7 +1169,7 @@ export function ChatPage({ me }: { me: Me }) {
               cloud={useCloud}
               setCloud={setCloudOn}
               effort={effort}
-              setEffort={setEffort}
+              setEffort={chooseEffort}
               effortShown={!!effortShown}
               busy={busy}
               onSend={(t, f) => send(t, null, f)}
@@ -1263,7 +1269,7 @@ export function ChatPage({ me }: { me: Me }) {
               cloud={useCloud}
               setCloud={setCloudOn}
               effort={effort}
-              setEffort={setEffort}
+              setEffort={chooseEffort}
               effortShown={!!effortShown}
               busy={busy}
               onSend={(t, f) => {
