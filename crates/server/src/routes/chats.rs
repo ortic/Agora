@@ -726,7 +726,8 @@ pub(crate) async fn answer_job(
     if cloud_unavailable {
         tracing::warn!(user = %user.id, "a cloud environment was asked for but couldn't be given to the answer");
     }
-    let desktop = cloud_session.or(desktop);
+    // (a summary of the conversation needs no hosts)
+    let desktop = cloud_session.or(desktop).map(|s| if command.is_none() { s.with_bridge(state, user.id) } else { s });
     Job {
         state: state.clone(),
         user,

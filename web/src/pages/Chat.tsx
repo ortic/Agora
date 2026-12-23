@@ -2023,6 +2023,8 @@ function toolSummary(p: ToolPart, commands?: Map<string, string>): { verb: strin
   switch (p.feature === 'connector' || p.feature === 'mcp' ? '' : p.tool) {
     case 'run_command': return { verb: 'Run', what: str(i.command), mono: true }
     case 'command_output': return { verb: 'Follow', what: cmd(), mono: true }
+    case 'bridge_ssh': return { verb: `${str(i.host)}:`, what: str(i.command), mono: true }
+    case 'bridge_hosts': return { verb: "List the computer's SSH hosts", what: '', mono: false }
     case 'stop_command': return { verb: 'Stop', what: cmd(), mono: true }
     case 'collect_files': return { verb: 'Gather files', what: str(i.query) || (Array.isArray(i.terms) ? i.terms.join(', ') : ''), mono: false }
     case 'read_file': return { verb: 'Read', what: str(i.path), mono: true }
@@ -2071,7 +2073,7 @@ function Decide({ id }: { id: string }) {
 
 /** A tool call (on the person's computer through Agora Desktop, or of an MCP server): what it did, and its output when opened. */
 export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<string, string> }) {
-  const Icon = p.feature === 'code' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : p.feature === 'generate' ? (p.tool === 'generate_audio' ? AudioLines : p.tool === 'generate_video' ? Film : ImageIcon) : Plug
+  const Icon = p.feature === 'code' || p.feature === 'bridge' ? Terminal : p.feature === 'browser' ? Globe : p.feature === 'mcp' ? Wrench : p.feature === 'generate' ? (p.tool === 'generate_audio' ? AudioLines : p.tool === 'generate_video' ? Film : ImageIcon) : Plug
   const s = toolSummary(p, commands)
   const i = p.input ?? {}
   const builtin = p.feature !== 'connector' && p.feature !== 'mcp' && p.feature !== 'generate'
@@ -2090,6 +2092,14 @@ export function ToolPartView({ p, commands }: { p: ToolPart; commands?: Map<stri
         {asking && <Decide id={p.id} />}
         {builtin && p.tool === 'run_command' ? (
           <pre>$ {str(i.command)}</pre>
+        ) : builtin && p.tool === 'bridge_ssh' ? (
+          <>
+            <div className="faint" style={{ fontSize: 13 }}>
+              Over SSH from the person's computer to <code>{str(i.host)}{i.port ? `:${str(i.port)}` : ''}</code>
+            </div>
+            <pre>$ {str(i.command)}</pre>
+            {!!i.stdin && <pre>{str(i.stdin)}</pre>}
+          </>
         ) : builtin && (p.tool === 'command_output' || p.tool === 'stop_command') ? (
           <>
             {commands?.has(str(i.id)) && <pre>$ {commands.get(str(i.id))}</pre>}

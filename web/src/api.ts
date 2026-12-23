@@ -416,7 +416,7 @@ export interface ToolPart {
   agent?: string | null
   /** mcp: a tool of one of the organization's MCP servers (run by the server) */
   /** generate: a picture or speech made by another model (`connector`: its name) */
-  feature: 'code' | 'browser' | 'connector' | 'mcp' | 'generate'
+  feature: 'code' | 'browser' | 'connector' | 'mcp' | 'generate' | 'bridge'
   connector: string | null
   tool: string
   input: Record<string, unknown> | null

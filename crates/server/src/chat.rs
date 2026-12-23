@@ -1264,7 +1264,7 @@ async fn run_desktop_tool(
         if cloud.is_some() { "cloud.tool" } else { "desktop.tool" },
         Some(("chat", job.chat_id.to_string())),
         json!({
-            "deviceId": session.device_id.filter(|_| cloud.is_none()), "envId": cloud.map(|c| c.env_id()), "feature": tool.feature, "connector": tool.connector.as_ref().map(|c| c.1.as_str()), "tool": tool.remote_name,
+            "deviceId": session.device_for(tool), "envId": cloud.map(|c| c.env_id()), "feature": tool.feature, "connector": tool.connector.as_ref().map(|c| c.1.as_str()), "tool": tool.remote_name,
             "input": full.then_some(input), "status": done.status, "resultChars": done.content.chars().count(), "messageId": job.assistant_msg,
             "durationMs": started.elapsed().as_millis() as u64,
         }),

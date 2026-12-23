@@ -966,3 +966,16 @@ Server side of the design "running and sharing local model servers" (app side: A
 - Verified: web build, fmt, clippy, tests; headless Chromium with a stand-in `claude` logging its arguments
   (high, max after a reload, default after a reload, a wrong level). Not tested: the real Claude Code,
   switching to an OpenAI-compatible model; Android/desktop apps not looked at.
+
+### SSH bridge through Agora Desktop (2026-12-23)
+
+- New feature `bridge` (migration 0024; hosts, approval) under *Administration → Desktop*. While a person has
+  the bridge open in their app (`{"type":"bridge","open":true}` on its WebSocket), answers with a cloud environment
+  or the app's tools get `bridge_ssh` and `bridge_hosts`, whichever client the message came from. The calls go to the
+  device that has it open (`Session::device_for`), which runs its own `ssh`. Closed: the model is told how the user
+  opens it. Opening and closing are audited (`desktop.bridge_opened`/`_closed`), calls like any tool.
+- Not covered: files between an environment and a host other than as text on `stdin`; port forwarding; several
+  replicas (the app must be connected to the one that answers, as for its other tools).
+- Verified: fmt, clippy, tests, web build; end to end with a mock model, `agora-agent serve --bridge` and a real sshd, the message
+  sent as the web app does with a cloud environment (its VM couldn't start there): closed, declined, approved with input, exit code,
+  host not allowed, unknown and changed host key, time limit, app ended mid-command; the admin card and the call in the chat in Chromium.

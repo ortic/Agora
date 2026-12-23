@@ -346,6 +346,23 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
                     tracing::warn!(device = %device_id, "sharing the device's models failed: {e:#}");
                 }
             }
+            // the person opened or closed the SSH bridge in the app
+            "bridge" => {
+                let open = v["open"].as_bool() == Some(true);
+                let changed = {
+                    let mut at = dev.bridge_open.lock().expect("bridge");
+                    let changed = at.is_some() != open;
+                    if changed {
+                        *at = open.then(std::time::Instant::now);
+                    }
+                    changed
+                };
+                if changed {
+                    let who = super::auth::load_user(&state, user_id).await.ok();
+                    let what = if open { "desktop.bridge_opened" } else { "desktop.bridge_closed" };
+                    audit::log(&state, who.as_ref(), None, what, Some(("device", device_id.to_string())), json!({})).await;
+                }
+            }
             "llmHead" | "llmChunk" | "llmEnd" => {
                 let Some(id) = v["id"].as_str() else { continue };
                 dev.relayed(
@@ -400,6 +417,13 @@ async fn serve(state: AppState, user_id: Uuid, device_id: Uuid, policy: desktop:
     }
     if state.devices.remove_if(&device_id, |_, d| d.conn_id == dev.conn_id).is_some() {
         desktop::models_offline(&state, device_id).await;
+    }
+    // (an app that only lost its connection says again that its bridge is open)
+    let was_open = dev.bridge_open.lock().expect("bridge").take().is_some();
+    if was_open {
+        let who = super::auth::load_user(&state, user_id).await.ok();
+        let details = json!({ "reason": "disconnected" });
+        audit::log(&state, who.as_ref(), None, "desktop.bridge_closed", Some(("device", device_id.to_string())), details).await;
     }
     dev.close();
     writer.abort();
@@ -579,6 +603,7 @@ pub async fn admin_get(State(state): State<AppState>, AdminUser(_): AdminUser) -
             "browser" => serde_json::to_value(desktop::BrowserConfig::default())?,
             "cloud" => serde_json::to_value(crate::cloud::CloudConfig::default())?,
             "models" => json!({ "kinds": [] }),
+            "bridge" => serde_json::to_value(desktop::BridgeConfig::default())?,
             _ => serde_json::to_value(desktop::GeneralConfig::default())?,
         };
         if let (Some(f), Some(c)) = (full.as_object_mut(), config.as_object()) {
@@ -661,6 +686,14 @@ pub async fn admin_put_feature(
             let clean = |l: &[String]| l.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect::<Vec<_>>();
             c.allowed_domains = clean(&c.allowed_domains);
             c.blocked_domains = clean(&c.blocked_domains);
+            if !matches!(c.approval.as_str(), "ask" | "auto") {
+                return Err(ApiError::bad("approval is ask or auto"));
+            }
+            Some(serde_json::to_value(c)?)
+        }
+        ("bridge", Some(c)) => {
+            let mut c: desktop::BridgeConfig = serde_json::from_value(c)?;
+            c.hosts = c.hosts.iter().map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
             if !matches!(c.approval.as_str(), "ask" | "auto") {
                 return Err(ApiError::bad("approval is ask or auto"));
             }

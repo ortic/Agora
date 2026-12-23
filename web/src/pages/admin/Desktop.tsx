@@ -5,7 +5,7 @@ import { ago, api, when, type Device } from '../../api'
 import { Dialog, ErrorText } from '../../ui'
 
 type Access = 'nobody' | 'all' | 'groups'
-type FeatureKey = 'desktop' | 'code' | 'browser' | 'models'
+type FeatureKey = 'desktop' | 'code' | 'browser' | 'models' | 'bridge'
 
 interface Feature {
   access: Access
@@ -75,6 +75,13 @@ export function DesktopAdmin({ admin }: { admin: boolean }) {
             title="Browser automation"
             about="Models open pages, click and type in a browser window of the app (a profile of its own, not the person's browser). Needs Agora Desktop itself granted too."
             feature={d.features.browser}
+            groups={groups.data ?? []}
+          />
+          <FeatureCard
+            k="bridge"
+            title="SSH bridge"
+            about="Models run commands on hosts that only the person's computer reaches (its VPN, Tailscale, local network) with that computer's SSH keys, also while they work in a cloud environment. Only while the person has the bridge open in the app, where they see every command and can end it. Needs Agora Desktop itself granted too."
+            feature={d.features.bridge}
             groups={groups.data ?? []}
           />
           <FeatureCard
@@ -193,6 +200,7 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
     commandTimeoutSecs: text(c.commandTimeoutSecs, '300'),
     allowedDomains: list(c.allowedDomains),
     blockedDomains: list(c.blockedDomains),
+    hosts: list(c.hosts),
     kinds: new Set<string>(Array.isArray(c.kinds) ? (c.kinds as string[]) : []),
   })
   const [dirty, setDirty] = useState(false)
@@ -228,7 +236,9 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
               ? { allowedDomains: lines(f.allowedDomains), blockedDomains: lines(f.blockedDomains), approval: f.approval }
               : k === 'models'
                 ? { kinds: [...f.kinds] }
-                : undefined
+                : k === 'bridge'
+                  ? { hosts: lines(f.hosts), approval: f.approval }
+                  : undefined
       return api.put(`/admin/desktop/features/${k}`, { access: f.access, config, groupIds: [...f.groupIds] })
     },
     onSuccess: () => {
@@ -400,6 +410,16 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
             </label>
           </div>
         </>
+      )}
+      {f.access !== 'nobody' && k === 'bridge' && (
+        <div className="two-col">
+          <label className="field">
+            <span>Only these hosts (one per line)</span>
+            <textarea className="input mono" rows={3} value={f.hosts} onChange={(e) => set({ hosts: e.target.value })} placeholder={'*.example.ts.net\nweb-*'} />
+            <div className="hint">By the name given to ssh, so also aliases of the person's ssh config. * matches anything. Empty: any host the computer reaches.</div>
+          </label>
+          {approval('commands on a host')}
+        </div>
       )}
       {f.access !== 'nobody' && k === 'browser' && (
         <>
@@ -594,7 +614,7 @@ interface ToolEvent {
   user: string | null
   chatId: string | null
   device: string | null
-  feature: 'code' | 'browser' | 'connector' | 'mcp'
+  feature: 'code' | 'browser' | 'connector' | 'mcp' | 'bridge'
   connector: string | null
   tool: string
   input: Record<string, unknown>
@@ -608,7 +628,7 @@ interface ToolEvent {
 function gist(e: ToolEvent): string {
   const i = e.input ?? {}
   const v = i.command ?? i.path ?? i.url ?? i.pattern ?? i.query ?? i.text
-  if (typeof v === 'string') return v
+  if (typeof v === 'string') return typeof i.host === 'string' ? `${i.host}: ${v}` : v
   const s = JSON.stringify(i)
   return s === '{}' ? '' : s
 }
@@ -642,6 +662,7 @@ export function ToolActivity({ only }: { only?: 'mcp' } = {}) {
             <option value="">Everything</option>
             <option value="code">Code (dev containers)</option>
             <option value="browser">Browser</option>
+            <option value="bridge">SSH bridge</option>
             <option value="connector">Local connectors</option>
             <option value="mcp">MCP servers</option>
           </select>

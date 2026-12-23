@@ -364,6 +364,7 @@ export function DesktopAdmin() {
             ['Agora Desktop', 'Who may sign in with the app at all (nobody at first). Tool calls per answer, seconds a tool may take, sub-agents, slash commands.'],
             ['Code in dev containers', 'Who gets file and command tools. The container images projects may use, the default image, whether containers reach the network, whether the person confirms commands and file changes, how long a command may run.'],
             ['Browser', 'Who gets the browser tools. Allowed and blocked sites. Whether the person confirms clicks and typing.'],
+            ['SSH bridge', 'Whose models may run commands over SSH from the person’s computer, on hosts the server and cloud environments don’t reach. Which hosts, and whether the person confirms commands. It only works while the person has the bridge open in the app; they see every command there and can end it. A bridge that runs without asking gives whoever uses that person’s Agora account the reach of their SSH keys while it is open.'],
             ['Share models', 'Who may offer models of their own computer to everyone in Agora: models of Ollama, and model servers Agora Desktop starts when their model is asked for (chat, and, where you tick them, speech, pictures and videos, which become the speech, picture and video tools). Such a model appears under Models as shared from that computer, and people can choose it only while the computer is on and its app is connected. Other people’s messages to it are processed on that person’s computer. You can rename it, limit it to groups or turn it off like any other model; which models are shared is chosen in the app.'],
             ['Local connectors', 'Programs the app may start, or addresses it may reach, on the computer (Model Context Protocol servers). Which of their tools models get, whether calls are confirmed, and for which groups.'],
           ]}
@@ -383,7 +384,7 @@ export function DesktopAdmin() {
       </Section>
       <Section title="What is enforced where">
         <ul>
-          <li><b>The server</b> offers a model only the tools its user was granted, only for messages sent from that person's app, and refuses blocked sites before a call leaves.</li>
+          <li><b>The server</b> offers a model only the tools its user was granted, only for messages sent from that person's app (the SSH bridge: from any of their clients, while they have it open in the app), and refuses blocked sites and hosts before a call leaves.</li>
           <li><b>The app</b> checks each call against the same rules again, asks the person where you want a confirmation, and keeps to the allowed images and sites on the computer. A changed app could skip the questions on its own computer.</li>
           <li>A connector's settings are sent to the apps of the people it is granted to: don't put secrets in them.</li>
         </ul>

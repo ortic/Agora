@@ -126,6 +126,15 @@ export function DesktopApp({ me }: { me: Me }) {
           <li><b>Connectors:</b> programs on your computer that give the model access to local apps and data (Model Context Protocol servers). Your organization defines which exist; you switch them on per message.</li>
         </ul>
       </Section>
+      <Section title="SSH bridge">
+        <p>A cloud environment runs on the server, so it doesn't reach hosts that only your computer does: over your VPN or Tailscale, in your local network, or with your SSH keys. The bridge lets the model run commands on them through your computer, if your organization grants it.</p>
+        <ul>
+          <li>Press <b>Open the bridge</b> under <b>This computer → SSH bridge</b> in the app, then send your message. It works for chats in this web app too, when they use a cloud environment. The bridge is closed when the app starts.</li>
+          <li>Commands run with your computer's own <code>ssh</code>: its config, keys and known hosts. Nothing can be typed, so a key with a passphrase must be in your SSH agent, and a new host's key must have been accepted once by you.</li>
+          <li><b>Bridge log</b> shows every command, what was sent to it and what it answered, as it happens. There you end one command, the bridge of one chat, or close the bridge for all. Ending closes the SSH connection; what the command already did, or left running on the host, stays.</li>
+          <li>Depending on your organization's settings the app asks before each command. <b>Allow in this chat</b> covers further commands on the same host.</li>
+        </ul>
+      </Section>
       <Section title="Slash commands">
         <p>Type <code>/</code> in the app's message box. What follows the name is given to the command.</p>
         <Options

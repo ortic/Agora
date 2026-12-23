@@ -851,9 +851,14 @@ pub async fn session(
     };
     let mut s = match desktop {
         Some(s) => s,
-        None => {
-            Session { device_id: None, tools: vec![], policy: crate::desktop::policy(state, user.id).await.unwrap_or_default(), workspace: None, cloud: None }
-        }
+        None => Session {
+            device_id: None,
+            tools: vec![],
+            policy: crate::desktop::policy(state, user.id).await.unwrap_or_default(),
+            workspace: None,
+            cloud: None,
+            bridge: Default::default(),
+        },
     };
     s.tools.retain(|t| t.feature != "code");
     s.workspace = None;
