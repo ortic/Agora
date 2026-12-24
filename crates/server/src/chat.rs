@@ -664,18 +664,20 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     {
         let (state, hub, stop, id) = (state.clone(), hub.clone(), flushing.clone(), job.assistant_msg);
         tokio::spawn(async move {
+            // (said once, not every time)
+            let mut failing = false;
             loop {
                 tokio::select! {
                     _ = stop.cancelled() => break,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(1500)) => {}
                 }
-                let (content, parts) = hub.snapshot();
-                let _ = sqlx::query("UPDATE messages SET content = $2, parts = $3 WHERE id = $1 AND status = 'streaming'")
-                    .bind(id)
-                    .bind(content)
-                    .bind(Value::Array(parts))
-                    .execute(&state.db)
-                    .await;
+                let res = save_progress(&state, &hub, id).await;
+                if let Err(e) = &res
+                    && !failing
+                {
+                    tracing::warn!(message = %id, "saving the answer so far failed: {e}");
+                }
+                failing = res.is_err();
             }
         });
     }
@@ -1513,6 +1515,18 @@ async fn record_web(job: &Job, kind: &str, engine: &str, query: Option<&str>, ur
     .await;
 }
 
+/// Stores what there is of an answer still being written.
+async fn save_progress(state: &AppState, hub: &Hub, id: Uuid) -> sqlx::Result<()> {
+    let (content, parts) = hub.snapshot();
+    sqlx::query("UPDATE messages SET content = $2, parts = $3 WHERE id = $1 AND status = 'streaming'")
+        .bind(id)
+        .bind(content.replace('\0', ""))
+        .bind(crate::desktop::scrub(&Value::Array(parts)))
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}
+
 /// Stores the answer, tells the browser, audits it and writes a title.
 async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
     let state = &job.state;
@@ -1535,6 +1549,11 @@ async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
         hub.publish(json!({ "type": "text", "d": n }));
         content.push_str(&n);
     }
+    // Postgres stores no NUL characters
+    content = content.replace('\0', "");
+    let parts = crate::desktop::scrub(&Value::Array(parts));
+    out.raw = out.raw.as_ref().map(crate::desktop::scrub);
+    out.error = out.error.map(|e| e.replace('\0', ""));
     let duration = started.elapsed().as_millis() as i32;
     let model_name = if out.model_name.is_empty() { job.model.model.clone() } else { out.model_name.clone() };
     let res = sqlx::query(
@@ -1543,7 +1562,7 @@ async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
     )
     .bind(job.assistant_msg)
     .bind(&content)
-    .bind(Value::Array(parts))
+    .bind(parts)
     .bind(&out.raw)
     .bind(out.status)
     .bind(&out.error)
@@ -1555,7 +1574,26 @@ async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
     .execute(&state.db)
     .await;
     if let Err(e) = res {
-        tracing::error!("storing the answer failed: {e}");
+        tracing::error!(message = %job.assistant_msg, "storing the answer failed: {e}");
+        // an answer must never stay "streaming": its text and state alone, without the tool calls
+        let res = sqlx::query(
+            "UPDATE messages SET content = $2, parts = '[]', status = $3, error = $4, input_tokens = $5, output_tokens = $6, cost_usd = $7,
+                    duration_ms = $8, model_name = $9 WHERE id = $1",
+        )
+        .bind(job.assistant_msg)
+        .bind(&content)
+        .bind(out.status)
+        .bind(&out.error)
+        .bind(out.usage.input + out.usage.cache_read + out.usage.cache_write)
+        .bind(out.usage.output)
+        .bind(out.cost)
+        .bind(duration)
+        .bind(&model_name)
+        .execute(&state.db)
+        .await;
+        if let Err(e) = res {
+            tracing::error!(message = %job.assistant_msg, "storing the answer without its tool calls failed too: {e}");
+        }
     }
     let _ = sqlx::query("UPDATE chats SET updated_at = now(), answered_at = now() WHERE id = $1").bind(job.chat_id).execute(&state.db).await;
     // what the person queued meanwhile goes out now, not after the title below

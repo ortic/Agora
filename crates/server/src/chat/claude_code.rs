@@ -320,18 +320,20 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     {
         let (state, hub, stop, id) = (state.clone(), hub.clone(), flushing.clone(), job.assistant_msg);
         tokio::spawn(async move {
+            // (said once, not every time)
+            let mut failing = false;
             loop {
                 tokio::select! {
                     _ = stop.cancelled() => break,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(1500)) => {}
                 }
-                let (content, parts) = hub.snapshot();
-                let _ = sqlx::query("UPDATE messages SET content = $2, parts = $3 WHERE id = $1 AND status = 'streaming'")
-                    .bind(id)
-                    .bind(content)
-                    .bind(Value::Array(parts))
-                    .execute(&state.db)
-                    .await;
+                let res = super::save_progress(&state, &hub, id).await;
+                if let Err(e) = &res
+                    && !failing
+                {
+                    tracing::warn!(message = %id, "saving the answer so far failed: {e}");
+                }
+                failing = res.is_err();
             }
         });
     }

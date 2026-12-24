@@ -979,3 +979,13 @@ Server side of the design "running and sharing local model servers" (app side: A
 - Verified: fmt, clippy, tests, web build; end to end with a mock model, `agora-agent serve --bridge` and a real sshd, the message
   sent as the web app does with a cloud environment (its VM couldn't start there): closed, declined, approved with input, exit code,
   host not allowed, unknown and changed host key, time limit, app ended mid-command; the admin card and the call in the chat in Chromium.
+
+## 2026-12-24: a NUL character in a file diff no longer leaves an answer "streaming" forever
+
+- Chat 01a2a780 looked stuck: its answer had ended, but Postgres refused to store it (`\u0000` in
+  `parts`). Tool inputs and outputs were stripped of NULs; the diffs of what a command changed weren't.
+- `parse_changes` strips them; the saves while streaming and the final one scrub everything. Failing
+  saves while streaming are logged (once in a row) instead of ignored. When the final save fails, the
+  answer's text and state are stored without its tool calls.
+- Database: that message restored from the audit log, tool events and Claude Code's session file (the
+  file diffs of its last two commands are missing).

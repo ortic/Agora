@@ -747,7 +747,8 @@ fn parse_changes(out: &str) -> Vec<Value> {
         // only the hunks: what is above the first `@@` repeats the file's name and modes
         let full = patches.get(i).map(|p| p.find("@@").map_or("", |at| &p[at..])).unwrap_or_default();
         let truncated = patches.len() <= i || full.chars().count() > MAX_FILE_DIFF_CHARS.min(left);
-        let diff: String = if binary { String::new() } else { full.chars().take(MAX_FILE_DIFF_CHARS.min(left)).collect() };
+        // (git takes a file for text when its first 8000 bytes have no NUL; one may come later)
+        let diff: String = if binary { String::new() } else { full.chars().take(MAX_FILE_DIFF_CHARS.min(left)).filter(|c| *c != '\0').collect() };
         left -= diff.chars().count();
         out.push(serde_json::json!({
             "path": path, "status": status, "add": add, "del": del, "binary": binary, "diff": diff, "truncated": truncated && !binary,
@@ -802,6 +803,9 @@ mod tests {
         assert_eq!(c[2]["binary"], true);
         assert_eq!(c[2]["diff"], "");
         assert!(super::parse_changes("").is_empty());
+        // a NUL in the patch of what git took for text: Postgres wouldn't store the answer
+        let c = super::parse_changes("M\0a.log\0\u{1e}1\t0\ta.log\0\u{1e}diff --git a/a.log b/a.log\n@@ -1 +1,2 @@\n x\n+b\0c\n");
+        assert_eq!(c[0]["diff"], "@@ -1 +1,2 @@\n x\n+bc\n");
     }
 
     /// The scripts against a real repository (skipped where there is no git).
