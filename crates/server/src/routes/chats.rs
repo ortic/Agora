@@ -445,23 +445,6 @@ fn byte_range(header: &str, len: usize) -> Option<(usize, usize)> {
     (start <= end && start < len).then_some((start, end))
 }
 
-#[cfg(test)]
-mod range_tests {
-    use super::byte_range;
-
-    #[test]
-    fn ranges() {
-        assert_eq!(byte_range("bytes=0-", 10), Some((0, 9)));
-        assert_eq!(byte_range("bytes=0-1", 10), Some((0, 1)));
-        assert_eq!(byte_range("bytes=4-99", 10), Some((4, 9)));
-        assert_eq!(byte_range("bytes=-3", 10), Some((7, 9)));
-        assert_eq!(byte_range("bytes=10-", 10), None);
-        assert_eq!(byte_range("bytes=5-2", 10), None);
-        assert_eq!(byte_range("bytes=0-1,4-5", 10), None);
-        assert_eq!(byte_range("items=0-1", 10), None);
-    }
-}
-
 /// `POST /api/chats/{id}/messages`: sends a message and streams the answer (SSE).
 pub async fn send(
     State(state): State<AppState>,
@@ -983,4 +966,21 @@ pub async fn models(State(state): State<AppState>, CurrentUser(user): CurrentUse
             }))
             .collect::<Vec<_>>()
     )))
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::byte_range;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(byte_range("bytes=0-", 10), Some((0, 9)));
+        assert_eq!(byte_range("bytes=0-1", 10), Some((0, 1)));
+        assert_eq!(byte_range("bytes=4-99", 10), Some((4, 9)));
+        assert_eq!(byte_range("bytes=-3", 10), Some((7, 9)));
+        assert_eq!(byte_range("bytes=10-", 10), None);
+        assert_eq!(byte_range("bytes=5-2", 10), None);
+        assert_eq!(byte_range("bytes=0-1,4-5", 10), None);
+        assert_eq!(byte_range("items=0-1", 10), None);
+    }
 }
