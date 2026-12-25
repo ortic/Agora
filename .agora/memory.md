@@ -94,3 +94,5 @@
 - Agents check (2026-12-25): mock model /tmp/agents/llm.py (calls start_agent on "fg"/"bg"/"bgwait"/"followup"; answers as an agent when the
   system prompt says "sub-agent working in a chat of your own"), helpers /tmp/agents/lib.sh, /tmp/pw/agents.mjs; server 8794, pg `agora-agents-pg`
   on 55449. Agent tools are only offered when the answer has some other tool: turn on web search (engine searxng, any URL) to test without a cloud env.
+- CI's backend job uses the newest stable Rust: a local clippy that is a version behind misses new lints (2026-12-25:
+  `items_after_test_module` failed only in CI). `rustup update stable` before trusting a local clippy run.
