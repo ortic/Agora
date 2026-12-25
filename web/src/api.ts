@@ -98,6 +98,8 @@ export interface ChatData {
   chat: Chat
   /** the name of the chat's project */
   project: string | null
+  /** a sub-agent's chat: the chat that started it */
+  parent?: { id: string; title: string } | null
   messages: Message[]
   /** answers being written right now, to be followed */
   live: string[]
@@ -172,6 +174,8 @@ export interface ChatSummary {
   unread: boolean
   /** `/schedule`: the chat's prompt is sent on a schedule */
   schedule?: ScheduleInfo | null
+  /** a sub-agent's chat: the chat that started it */
+  parentId?: string | null
 }
 
 /** A chat's schedule (`/schedule`): its prompt is sent by the server at these times. */
@@ -261,6 +265,23 @@ export interface Chat {
   createdAt: string
   updatedAt: string
   deletedAt: string | null
+  /** a sub-agent's chat: the chat that started it, and what it was started as */
+  parentChatId?: string | null
+  agent?: AgentInfo | null
+}
+
+/** What a sub-agent's chat was started as. */
+export interface AgentInfo {
+  description: string
+  /** the agent type's name */
+  type?: string | null
+  /** it keeps running after the answer that started it and reports back by itself */
+  background: boolean
+  reported: boolean
+  depth: number
+  /** the git worktree it works in (a cloud environment), and its branch */
+  worktree?: string | null
+  branch?: string | null
 }
 
 export interface SearchHit {
@@ -276,7 +297,7 @@ export type Part =
   | { type: 'knowledge'; id: string; source: string; query: string; status: 'running' | 'done' | 'error' | 'stopped'; results?: SearchHit[]; error?: string | null }
   | ToolPart
   | { type: 'attachment'; id: string; name: string; mediaType: string; size: number }
-  | { type: 'agent'; id: string; description: string; prompt: string; status: 'running' | 'done' | 'error' | 'stopped'; steps: number; output?: string; error?: string | null }
+  | { type: 'agent'; id: string; description: string; prompt: string; status: 'running' | 'background' | 'done' | 'error' | 'stopped'; steps: number; output?: string; error?: string | null; /** the agent's own chat (none: it ran inside the answer) */ chat?: string | null; background?: boolean; /** the agent type's name */ agentType?: string | null }
   | { type: 'compaction'; id: string; status: 'running' | 'done' | 'error' | 'stopped'; error?: string | null }
   | CloudPart
 
@@ -483,7 +504,7 @@ export interface Message {
 }
 
 /** Thinking, or writing out a tool call (`chars` of its input so far). */
-export type Activity = { kind: 'thinking' } | { kind: 'tool'; tool: string; chars: number }
+export type Activity = { kind: 'thinking' } | { kind: 'tool'; tool: string; chars: number } | { kind: 'queued'; ahead: number }
 
 export type StreamEvent =
   | { type: 'start'; userMessage: Message; assistantMessage: Message }

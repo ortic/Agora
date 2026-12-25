@@ -182,6 +182,8 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
 /* nothing new in the chat: shown dimmed, so the ones with news stand out */
 .chat-item.quiet:not(.active) { color: var(--text-soft); }
 .chat-item.unread .title { font-weight: 600; margin-left: 4px; }
+/* a sub-agent's chat, under the chat that started it */
+.chat-item.sub { margin-left: 14px; padding-left: 8px; border-left: 1px solid var(--border); border-radius: 0 8px 8px 0; font-size: 13px; }
 .chat-item .schedule-icon { flex: none; margin-right: 6px; color: var(--accent-text); }
 .chat-item .schedule-icon.failed { color: var(--danger); }
 .chat-item.unread .schedule-icon { margin-right: 0; }
@@ -207,6 +209,10 @@ label.field > span { display: block; font-weight: 500; margin-bottom: 5px; }
 .chat-header {
   display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); min-height: 54px;
 }
+.agent-banner { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 13px; color: var(--text-soft); background: var(--bg-soft); border-bottom: 1px solid var(--border); }
+.agent-banner svg { flex-shrink: 0; }
+.agent-banner span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool summary .agent-open { font-size: 13px; }
 .chat-header .chat-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-picker { position: relative; }
 .model-picker > button { font-weight: 600; }

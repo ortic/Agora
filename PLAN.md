@@ -156,6 +156,9 @@ browser ── /api (JSON, SSE) ──► agora (axum)
 - [x] P1 `tool_events` log + audit (`desktop.tool`, `device.*`, `desktop.*_updated`); admin view; tool calls shown in chats (web and desktop)
 - [x] P1 Policy pushed to connected apps when an admin changes it; revoking the app disconnects them
 - [x] P1 Sub-agents (`task` tool: same model and tools, empty context, own tool budget; admin switch), read-only calls of a turn in parallel
+- [x] P1 Agents with a chat of their own (`start_agent`, `wait_agents`, `message_agent`, `stop_agent`; `chats.parent_chat_id`): foreground or
+  background (report sent into the parent chat by the server), kinds of agents (prompt, model, read-only), limits (running at once, depth),
+  a git worktree per agent in cloud environments; `task` in every chat with tools
 - [x] P1 Summarizing a conversation at 70% of the model's context window (before an answer and between tool rounds); the summary is stored with the answer (`raw.compact`) and replaces what came before in later turns
 - [x] P1 Project instructions (`AGENTS.md` / `CLAUDE.md`), the person's own, and project notes (`.agora/memory.md`) in the system prompt, sent by the app
 - [x] P1 Features withdrawn during an answer stop being run (policy checked per call); call ids of our own on the wire

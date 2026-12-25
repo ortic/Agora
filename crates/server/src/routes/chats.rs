@@ -32,9 +32,14 @@ pub struct ChatRow {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// a sub-agent's chat: the chat that started it
+    pub parent_chat_id: Option<Uuid>,
+    /// … and what it is (see `agents`)
+    pub agent: Option<Value>,
 }
 
-pub(crate) const CHAT_COLUMNS: &str = "id, user_id, title, model_id, system_prompt, project_id, settings, leaf_id, pinned, created_at, updated_at, deleted_at";
+pub(crate) const CHAT_COLUMNS: &str =
+    "id, user_id, title, model_id, system_prompt, project_id, settings, leaf_id, pinned, created_at, updated_at, deleted_at, parent_chat_id, agent";
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -98,20 +103,23 @@ pub struct ListQuery {
     before: Option<chrono::DateTime<chrono::Utc>>,
     /// only the chats of this project
     project: Option<Uuid>,
+    /// with the chats of sub-agents (left out otherwise)
+    agents: Option<bool>,
 }
 
 pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let pattern =
         q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
-    type Row = (Uuid, String, bool, Option<Uuid>, chrono::DateTime<chrono::Utc>, Option<Uuid>, Option<String>, bool, bool, Option<Value>);
+    type Row = (Uuid, String, bool, Option<Uuid>, chrono::DateTime<chrono::Utc>, Option<Uuid>, Option<String>, bool, bool, Option<Value>, Option<Uuid>);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT c.id, c.title, c.pinned, c.model_id, c.updated_at, c.project_id, p.name,
                 EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.status = 'streaming'),
                 c.answered_at IS NOT NULL AND (c.read_at IS NULL OR c.answered_at > c.read_at),
-                c.settings->'schedule'
+                c.settings->'schedule', c.parent_chat_id
            FROM chats c LEFT JOIN projects p ON p.id = c.project_id
           WHERE c.user_id = $1 AND c.deleted_at IS NULL AND ($5::uuid IS NULL OR c.project_id = $5)
+            AND ($6 OR c.parent_chat_id IS NULL)
             AND ($2::text IS NULL OR c.title ILIKE $2 OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.content ILIKE $2))
             AND ($4::timestamptz IS NULL OR c.updated_at < $4)
           ORDER BY c.pinned DESC, c.updated_at DESC LIMIT $3",
@@ -121,11 +129,14 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
     .bind(limit)
     .bind(q.before)
     .bind(q.project)
+    .bind(q.agents.unwrap_or(false))
     .fetch_all(&state.db)
     .await?;
     Ok(Json(json!(
         rows.iter()
-            .map(|(id, title, pinned, model, at, project, project_name, answering, unread, schedule)| json!({
+            .map(|(id, title, pinned, model, at, project, project_name, answering, unread, schedule, parent)| json!({
+                // a sub-agent's chat: the chat that started it
+                "parentId": parent,
                 "id": id, "title": title, "pinned": pinned, "modelId": model, "updatedAt": at, "projectId": project, "project": project_name,
                 // an answer is being written / came in since the person last opened the chat
                 "answering": answering, "unread": unread,
@@ -209,7 +220,12 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
     let messages = load_messages(&state, id).await?;
     let live: Vec<Uuid> = messages.iter().filter(|m| m.status == "streaming" && state.live.contains_key(&m.id)).map(|m| m.id).collect();
     let queue = crate::queue::view(&state, id).await?;
-    Ok(Json(json!({ "chat": chat, "project": project, "messages": messages, "live": live, "queue": queue })))
+    let parent: Option<String> = match chat.parent_chat_id {
+        Some(p) => sqlx::query_scalar("SELECT title FROM chats WHERE id = $1 AND deleted_at IS NULL").bind(p).fetch_optional(&state.db).await?,
+        None => None,
+    };
+    let parent = parent.map(|title| json!({ "id": chat.parent_chat_id, "title": title }));
+    Ok(Json(json!({ "chat": chat, "project": project, "messages": messages, "live": live, "queue": queue, "parent": parent })))
 }
 
 #[derive(Deserialize)]
@@ -286,7 +302,9 @@ pub async fn update(
 /// period ends (`chatRetentionDays`).
 pub async fn delete(State(state): State<AppState>, CurrentUser(user): CurrentUser, client: Client, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
     let chat = own_chat(&state, &user, id).await?;
-    sqlx::query("UPDATE chats SET deleted_at = now() WHERE id = $1").bind(id).execute(&state.db).await?;
+    // with the chats of its sub-agents (stopped first)
+    crate::agents::stop_children(&state, id).await;
+    sqlx::query("UPDATE chats SET deleted_at = now() WHERE (id = $1 OR parent_chat_id = $1) AND deleted_at IS NULL").bind(id).execute(&state.db).await?;
     audit::log(&state, Some(&user), Some(&client), "chat.deleted", Some(("chat", id.to_string())), json!({ "title": chat.title })).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -727,7 +745,15 @@ pub(crate) async fn answer_job(
         tracing::warn!(user = %user.id, "a cloud environment was asked for but couldn't be given to the answer");
     }
     // (a summary of the conversation needs no hosts)
-    let desktop = cloud_session.or(desktop).map(|s| if command.is_none() { s.with_bridge(state, user.id) } else { s });
+    let mut desktop = cloud_session.or(desktop).map(|s| if command.is_none() { s.with_bridge(state, user.id) } else { s });
+    let agent = crate::agents::ctx(chat, &settings);
+    // an agent with a git worktree of its own works there
+    if let Some((rel, _)) = agent.as_ref().and_then(|a| a.worktree.as_ref())
+        && let Some(s) = desktop.as_mut()
+        && let Some(target) = s.cloud.clone()
+    {
+        s.cloud = Some(std::sync::Arc::new(target.in_worktree(rel)));
+    }
     Job {
         state: state.clone(),
         user,
@@ -748,6 +774,7 @@ pub(crate) async fn answer_job(
         cloud_unavailable,
         command,
         mail_grant: None,
+        agent,
     }
 }
 
@@ -815,6 +842,23 @@ pub async fn send_unattended(
     command: &str,
     mail_grant: Option<crate::user_connectors::MailGrant>,
 ) -> ApiResult<bool> {
+    Ok(send_unattended_with(state, user, client, chat, parent, text, command, mail_grant, None).await?.is_some())
+}
+
+/// [`send_unattended`] with the tools of a computer or cloud environment (`desktop`: an agent
+/// inherits those of the answer that started it); returns the answer's id.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_unattended_with(
+    state: &AppState,
+    user: User,
+    client: Client,
+    chat: &ChatRow,
+    parent: Option<Uuid>,
+    text: &str,
+    command: &str,
+    mail_grant: Option<crate::user_connectors::MailGrant>,
+    desktop: Option<crate::desktop::Session>,
+) -> ApiResult<Option<Uuid>> {
     let chat_id = chat.id;
     let settings = crate::settings::load(state).await?;
     let model_id = chat.model_id.or(settings.default_model_id).ok_or_else(|| ApiError::bad("choose a model"))?;
@@ -847,7 +891,7 @@ pub async fn send_unattended(
         .await?
         .rows_affected();
     if claimed != 1 {
-        return Ok(false);
+        return Ok(None);
     }
     tx.commit().await?;
     audit::log(
@@ -865,10 +909,10 @@ pub async fn send_unattended(
     let (web, knowledge, mcp, cloud) = (flag("webSearch"), flag("knowledge"), flag("mcp"), flag("cloud"));
     let title_after = parent.is_none() && chat.title == "New chat";
     let mut job =
-        answer_job(state, user, client, settings, chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, None, title_after, None, None).await;
+        answer_job(state, user, client, settings, chat, model, user_msg, assistant_msg, web, knowledge, mcp, cloud, None, title_after, desktop, None).await;
     job.mail_grant = mail_grant;
     chat::start(job);
-    Ok(true)
+    Ok(Some(assistant_msg))
 }
 
 /// After a restart: the chats with `/continue` on go on where they were left.

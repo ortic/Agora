@@ -19,6 +19,15 @@ export function Chatting({ me }: { me: Me }) {
           <li>To be told when a chat waits for you, turn on <b>Notifications</b> in your <Link to="/settings">settings</Link>: the browser then shows a notification, also while Agora's tab is in the background (not when no tab is open). A click on it opens the chat.</li>
         </ul>
       </Section>
+      <Section title="Sub-agents">
+        <ul>
+          <li>For a larger task a model can hand parts of the work to <b>sub-agents</b>: other instances that start with an empty context, do one piece and report back. You see each as a card in the answer, with its task and its report.</li>
+          <li>A sub-agent with a chat of its own has <b>Open</b> on its card. In that chat you can read along, confirm what it asks to run, stop it, or write to it like in any chat. In the chat list it sits under the chat that started it, while you work there or it needs you.</li>
+          <li>A sub-agent can run <b>in the background</b>: the answer ends without waiting for it. When it is done, the server sends its report into the chat as a message, and the model goes on from there, also with the browser closed.</li>
+          <li>In a cloud environment, a sub-agent that changes code can get a <b>git worktree</b> of its own, on a branch named <code>agent/…</code>, so several can work on the same project without getting in each other's way. Its chat says which; the model (or you) merges the branch afterwards.</li>
+          <li>What sub-agents use counts towards your usage like everything else.</li>
+        </ul>
+      </Section>
       <Section title="Changing your mind: edits and branches">
         <ul>
           <li><b>Edit</b> under one of your messages sends a changed version. The earlier version and its answers stay: flip between them with the arrows (‹ 1 / 2 ›).</li>

@@ -1,6 +1,7 @@
 //! Agora: an internal AI platform. Chat with Claude, OpenAI-compatible and local models, with
 //! single sign-on, usage tracking and budgets, tracked web search and a tamper-evident audit log.
 
+pub mod agents;
 pub mod app;
 pub mod audit;
 pub mod auth;
@@ -12,6 +13,7 @@ pub mod connectors;
 pub mod crypto;
 pub mod desktop;
 pub mod error;
+pub mod gate;
 pub mod llm;
 pub mod maintenance;
 pub mod mcp;

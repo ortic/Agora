@@ -91,3 +91,6 @@
   envs only (`cloud/tools.rs` snapshot/changes_since); Desktop would need the app to do the same.
 - Queue check (2026-12-17): /tmp/pw/queue.mjs (tab closed/reopened) + queue2.mjs (Stop → Send now), server 8791,
   pg `agora-queue-pg` on 55450, mock /tmp/qtest/llm.py 18830 (slow echo). The queue lives in `queued_messages`.
+- Agents check (2026-12-25): mock model /tmp/agents/llm.py (calls start_agent on "fg"/"bg"/"bgwait"/"followup"; answers as an agent when the
+  system prompt says "sub-agent working in a chat of your own"), helpers /tmp/agents/lib.sh, /tmp/pw/agents.mjs; server 8794, pg `agora-agents-pg`
+  on 55449. Agent tools are only offered when the answer has some other tool: turn on web search (engine searxng, any URL) to test without a cloud env.

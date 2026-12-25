@@ -34,6 +34,8 @@ pub struct Inner {
     pub mail: DashMap<Uuid, Arc<crate::user_connectors::MailBox>>,
     /// set on SIGTERM
     pub shutting_down: std::sync::atomic::AtomicBool,
+    /// the answers written at once, and those that wait for a place
+    pub gate: crate::gate::Gate,
 }
 
 impl std::ops::Deref for AppState {
@@ -71,6 +73,7 @@ impl AppState {
                 cloud: DashMap::new(),
                 mail: DashMap::new(),
                 shutting_down: Default::default(),
+                gate: Default::default(),
             }),
         })
     }

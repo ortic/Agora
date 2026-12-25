@@ -989,3 +989,46 @@ Server side of the design "running and sharing local model servers" (app side: A
   answer's text and state are stored without its tool calls.
 - Database: that message restored from the audit log, tool events and Claude Code's session file (the
   file diffs of its last two commands are missing).
+## 2026-12-25: orchestration: agents with a chat of their own
+
+- `task` (the sub-agent inside an answer) no longer needs the tools of a computer or cloud environment: any answer with tools gets it
+  (`settings.agents.enabled`; with such tools the Desktop policy's switch must allow it too). Its tool calls that only read run at the
+  same time; it takes a `type`.
+- New `crates/server/src/agents.rs`: `start_agent` makes a chat with `parent_chat_id` (migration 0025, plus `chats.agent` jsonb) and sends
+  the prompt through `send_unattended_with`, so the agent is answered by the normal pipeline (any model, Claude Code too, compaction,
+  stop, usage, audit) and inherits the web/knowledge/MCP/cloud switches and the desktop session of the answer that started it. Without
+  `background` the call follows the agent's answer and returns its report (several run side by side); with it the call returns at once.
+  `wait_agents` collects reports, `message_agent` sends a follow-up (same context), `stop_agent` stops one.
+- Background reports: when an answer ends, `agents::after_answer` sends the reports of the chat's finished, unreported background agents
+  into it as one message (command `agent`), unless the chat is answering (then after that answer). The person stopping an answer stops
+  its agents and nothing wakes the chat; deleting a chat stops and deletes its agents' chats. The "Runs in the background" card in the
+  stored message is updated when the report went back.
+- Kinds of agents (`settings.agents.types`: name, description, prompt, model, read-only), limits `maxRunning` (per person) and `maxDepth`
+  (0-3; default 1: agents start none). A read-only agent is offered only tools that read and `run_tool` refuses others.
+- Worktrees: `start_agent` with `worktree: true` (cloud environments) runs `git worktree add -b agent/<id> .worktrees/agent-<id>` in the
+  project folder (excluded through `.git/info/exclude`); the agent's answers get a `Target` rooted there (`Target::in_worktree`).
+- Claude Code: its sub-agent tool arrives as `Agent` in newer versions; the relay now takes both names, so its cards show again. Claude
+  Code models get the four agent tools through the same MCP endpoint.
+- `GET /api/chats` leaves agents' chats out unless `?agents=true` (other clients keep their flat list); items carry `parentId`,
+  `GET /api/chats/{id}` carries `parent`.
+- Web: agent cards with Open, agents nested under their chat in the list, a banner in an agent's chat, Administration → Settings →
+  Sub-agents, help pages.
+- Verified with a mock OpenAI-compatible model against a fresh DB: two foreground agents in one turn (one of a read-only kind: no `task`,
+  no agent tools), follow-up with `message_agent` (second turn in the same chat), background agent waking the parent, `wait_agents`
+  (no second delivery), Stop on the parent (agent stopped, no wake-up), delete; the list with and without `agents=true`; the pages in
+  Chromium (cards, nested list, banner, admin section; no page errors). fmt, clippy -D warnings, tests.
+- Not verified: the worktree inside a real cloud environment (only its git script, in a scratch repository), agents under a Claude Code
+  model and the `Agent` name (no `claude` binary here), agents with the tools of a desktop device. An answer without any tool gets no
+  agent tools. A background agent that needs a confirmation waits in its own chat (it shows in the list and in the waiting notice).
+  The Android and Desktop apps don't show agents' chats yet (cards work, without Open).
+
+### Limit of answers at once (same day)
+
+- `settings.maxRunningAnswers` (Administration → Settings; empty: unlimited). Past the limit an answer isn't refused but waits in line
+  (`crates/server/src/gate.rs`, first come first): the message is stored and "streaming" as usual, the chat shows "Waiting for a free
+  place on the server (N ahead)" (activity `queued`), Stop works, and it starts when a place is free. The answer's time limit runs from
+  then. Everything goes through it: send, regenerate, the chat's queue, schedules, `/continue`, agents and their reports.
+- An answer that only waits for its agents (`start_agent` without background, `wait_agents`) gives its place up meanwhile and takes it
+  back without waiting, so a limit of 1 can't deadlock an answer with its agent; for a moment there can be a few more than the limit.
+- Per server process; answers that wait are lost with a restart like those being written (marked interrupted). Requests through the
+  OpenAI-compatible API aren't counted.

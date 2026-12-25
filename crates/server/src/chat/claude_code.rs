@@ -23,6 +23,8 @@ use super::*;
 const SERVER: &str = "agora";
 /// Claude Code's own sub-agent tool: the only built-in one it keeps.
 const SUBAGENT_TOOL: &str = "Task";
+/// What its calls are named in the stream: newer versions call the tool `Agent` (and take `Task` for it).
+const SUBAGENT_NAMES: [&str; 2] = ["Task", "Agent"];
 /// What a model writes when it puts a tool call into its text instead of making it (it has no
 /// such tool, or forgot how): never carried out, so the answer is stopped.
 const FAKE_CALLS: [&str; 2] = ["<invoke name=\"", "<function_calls>"];
@@ -308,8 +310,10 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         let local: Vec<_> = d.tools.iter().filter(|t| !tools.iter().any(|x| x.name == t.def.name)).map(|t| t.def.clone()).collect();
         tools.extend(local);
     }
+    // agents with a chat of their own (inside the answer Claude Code has its own sub-agents)
+    super::agent_tools(&job, &mut tools, &sources, &mcp, false);
     let limits = super::limits(&job, !mcp.is_empty());
-    let subagents = desktop.is_some_and(|d| d.policy.general.subagents);
+    let subagents = super::subagents(&job);
     let tool_secs = desktop.map_or(600, |d| d.policy.general.tool_timeout_secs.clamp(10, 86_400));
     // a call of an MCP server may wait for the person's confirmation, then run
     let tool_secs = if mcp.is_empty() { tool_secs } else { tool_secs.max((crate::mcp::APPROVAL_TIMEOUT + crate::mcp::call_timeout()).as_secs()) };
@@ -676,7 +680,7 @@ async fn claude(job: &Job, hub: &Hub, ep: &llm::Endpoint, cancel: &CancellationT
             "assistant" => {
                 for b in ev["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
                     ran.produced = true;
-                    if b["name"] == SUBAGENT_TOOL
+                    if SUBAGENT_NAMES.iter().any(|n| b["name"] == *n)
                         && let Some(id) = b["id"].as_str()
                     {
                         let description: String = b["input"]["description"].as_str().unwrap_or("Sub-agent").chars().take(120).collect();

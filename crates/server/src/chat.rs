@@ -37,6 +37,8 @@ pub struct Hub {
     tx: broadcast::Sender<Arc<(u64, Value)>>,
     /// the answer was stopped because it ran past its time limit
     timed_out: std::sync::atomic::AtomicBool,
+    /// tool calls of the answer that only wait for agents now
+    waits: Mutex<usize>,
 }
 
 #[derive(Default)]
@@ -50,7 +52,7 @@ struct HubState {
 
 impl Default for Hub {
     fn default() -> Self {
-        Hub { state: Mutex::new(HubState::default()), tx: broadcast::channel(4096).0, timed_out: Default::default() }
+        Hub { state: Mutex::new(HubState::default()), tx: broadcast::channel(4096).0, timed_out: Default::default(), waits: Default::default() }
     }
 }
 
@@ -94,6 +96,20 @@ impl Hub {
         let s = self.state.lock().expect("hub lock");
         let rx = self.tx.subscribe();
         (json!({ "type": "snapshot", "content": s.content, "parts": s.parts, "activity": s.activity }), s.seq, rx)
+    }
+
+    /// A tool call of the answer starts waiting for an agent; `true` when it is the first that does.
+    pub fn wait_begin(&self) -> bool {
+        let mut n = self.waits.lock().expect("waits");
+        *n += 1;
+        *n == 1
+    }
+
+    /// … and stops waiting; `true` when none waits any more.
+    pub fn wait_end(&self) -> bool {
+        let mut n = self.waits.lock().expect("waits");
+        *n = n.saturating_sub(1);
+        *n == 0
     }
 
     pub fn snapshot(&self) -> (String, Vec<Value>) {
@@ -170,6 +186,8 @@ pub struct Job {
     /// the mailbox (mail connector) whose tools write without asking in this answer: mail of a
     /// sender a mail listener lets act
     pub mail_grant: Option<crate::user_connectors::MailGrant>,
+    /// the chat is a sub-agent's (see `agents`)
+    pub agent: Option<crate::agents::Ctx>,
 }
 
 /// Starts generating; returns the hub to stream from.
@@ -181,9 +199,15 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
     let h = hub.clone();
     // past its time limit, an answer is asked to wrap up; one that doesn't is stopped
     let finished = CancellationToken::new();
+    // (the time runs from when the answer has its place among those written at once)
+    let placed = CancellationToken::new();
     if let Some(limit) = time_limit(&job) {
-        let (hub, cancel, finished) = (hub.clone(), cancel.clone(), finished.clone());
+        let (hub, cancel, finished, placed) = (hub.clone(), cancel.clone(), finished.clone(), placed.clone());
         tokio::spawn(async move {
+            tokio::select! {
+                _ = finished.cancelled() => return,
+                _ = placed.cancelled() => {}
+            }
             tokio::select! {
                 _ = finished.cancelled() => {}
                 _ = tokio::time::sleep(limit + WRAP_UP) => {
@@ -197,17 +221,35 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
         let state = job.state.clone();
         let id = job.assistant_msg;
         let (user, client, chat_id) = (job.user.clone(), job.client.clone(), job.chat_id);
+        // with as many answers being written as the server may write at once, this one waits in line
+        let mut waited = false;
+        let entered = state
+            .gate
+            .enter(&state, &cancel, |ahead| {
+                waited = true;
+                h.publish(json!({ "type": "activity", "activity": { "kind": "queued", "ahead": ahead } }));
+            })
+            .await;
+        if waited {
+            h.publish(json!({ "type": "activity", "activity": null }));
+        }
+        placed.cancel();
         // the cloud environment is started and the folder made before the model hears of it
         if let Some(c) = job.desktop.as_ref().and_then(|d| d.cloud.clone()).filter(|_| job.model.cap("tools") && job.command.is_none()) {
             c.prepare(&state, |ev| h.publish(ev), &cancel).await;
         }
         run(job, h.clone(), cancel).await;
+        if entered {
+            state.gate.leave();
+        }
         finished.cancel();
         h.publish(json!({ "type": "end" }));
         state.live.remove(&id);
         // what the person queued meanwhile goes out (if `finish` didn't send it already); `/continue`:
         // "continue" follows a little later (unless the queue went first)
         crate::queue::after_answer(state.clone(), user.clone(), client.clone(), chat_id);
+        // reports of background agents: to the chat that started this one, and of this chat's own
+        crate::agents::after_answer(state.clone(), chat_id);
         crate::routes::chats::after_answer(state, user, client, chat_id, id);
     });
     (hub, snap, seq, rx)
@@ -215,7 +257,7 @@ pub fn start(job: Job) -> (Arc<Hub>, Value, u64, broadcast::Receiver<Arc<(u64, V
 
 const WEB_SEARCH: &str = "web_search";
 const FETCH_URL: &str = "fetch_url";
-/// Hands a piece of the work to a sub-agent (answers that use the desktop's tools).
+/// Hands a piece of the work to a sub-agent inside the answer.
 const TASK: &str = "task";
 /// Tool calls per answer at least, when MCP servers' tools are offered (web search alone has
 /// its own, often lower limit).
@@ -298,7 +340,46 @@ const COMPACT_PROMPT: &str = "The conversation is about to exceed what fits in y
     5. Where the work stands and the next steps.\n\
     Write only the summary.";
 
-fn task_tool() -> ToolDef {
+/// May this answer hand work to sub-agents? The organisation's switch, and the Desktop policy's
+/// for answers with the tools of a computer or cloud environment; an agent that only reads has none.
+fn subagents(job: &Job) -> bool {
+    job.settings.agents.enabled
+        && job.model.cap("tools")
+        && job.desktop.as_ref().is_none_or(|d| d.policy.general.subagents)
+        && job.agent.as_ref().is_none_or(|a| !a.read_only)
+}
+
+/// Tool calls one sub-agent inside an answer may make.
+fn subagent_calls(job: &Job) -> usize {
+    session(job).map_or(job.settings.agents.max_tool_calls, |d| d.policy.general.max_subagent_tool_calls).clamp(1, 200) as usize
+}
+
+/// Adds what an answer may use of sub-agents to its tools: `task`, and the agents with a chat
+/// of their own. An agent that only reads keeps only the tools that read.
+fn agent_tools(job: &Job, tools: &mut Vec<ToolDef>, sources: &[crate::connectors::Linked], mcp: &[crate::mcp::McpTool], task: bool) {
+    if job.agent.as_ref().is_some_and(|a| a.read_only) {
+        tools.retain(|t| reads_only(job, sources, mcp, &t.name));
+    }
+    if !subagents(job) || tools.is_empty() {
+        return;
+    }
+    tools.retain(|t| t.name != TASK && !crate::agents::is_tool(&t.name));
+    if task {
+        tools.push(task_tool(&job.settings));
+    }
+    if crate::agents::may_start(job) {
+        tools.extend(crate::agents::tool_defs(job));
+    }
+}
+
+fn task_tool(settings: &Settings) -> ToolDef {
+    let mut properties = json!({
+        "description": { "type": "string", "description": "Three to six words naming the task" },
+        "prompt": { "type": "string", "description": "The task, with everything the sub-agent needs to know" }
+    });
+    if let Some(t) = crate::agents::type_property(settings) {
+        properties["type"] = t;
+    }
     ToolDef {
         name: TASK.into(),
         description: "Hand a self-contained piece of work to a sub-agent that starts with an empty context: a broad search through the code, a \
@@ -308,10 +389,7 @@ fn task_tool() -> ToolDef {
             .into(),
         schema: json!({
             "type": "object",
-            "properties": {
-                "description": { "type": "string", "description": "Three to six words naming the task" },
-                "prompt": { "type": "string", "description": "The task, with everything the sub-agent needs to know" }
-            },
+            "properties": properties,
             "required": ["description", "prompt"],
             "additionalProperties": false
         }),
@@ -602,6 +680,9 @@ fn system_prompt(job: &Job, tools: bool, sources: &[crate::connectors::Linked], 
         );
     }
     parts.push(ctx);
+    if let Some(a) = &job.agent {
+        parts.push(crate::agents::system_note(a));
+    }
     parts.join("\n\n")
 }
 
@@ -650,12 +731,9 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     if let Some(d) = desktop {
         let local: Vec<_> = d.tools.iter().filter(|t| !tools.iter().any(|x| x.name == t.def.name)).map(|t| t.def.clone()).collect();
         tools.extend(local);
-        if d.policy.general.subagents {
-            tools.retain(|t| t.name != TASK);
-            tools.push(task_tool());
-        }
     }
-    let agent_calls = desktop.map_or(0, |d| d.policy.general.max_subagent_tool_calls.clamp(1, 200)) as usize;
+    agent_tools(&job, &mut tools, &sources, &mcp, true);
+    let agent_calls = subagent_calls(&job);
     let max_calls = limits(&job, !mcp.is_empty()).calls;
     let search_key = ws.api_key_enc.as_deref().and_then(base64_decode).and_then(|k| state.secrets.decrypt(&k).ok());
 
@@ -718,7 +796,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
     let mut tool_budget = max_calls;
     let mut text_so_far = String::new();
     let mut agent_req = req.clone();
-    agent_req.tools.retain(|t| t.name != TASK);
+    agent_req.tools.retain(|t| t.name != TASK && !crate::agents::is_tool(&t.name));
     agent_req.system = Some(format!("{}\n\n{AGENT_NOTE}", agent_req.system.as_deref().unwrap_or_default()));
     let spent = Mutex::new((llm::Usage::default(), 0.0));
     let media = Mutex::new(HashMap::new());
@@ -978,7 +1056,8 @@ struct Outcome {
 /// Whether a tool only reads (searches, page fetches, reading the project, sub-agents): such
 /// calls of one turn run at the same time.
 fn reads_only(job: &Job, sources: &[crate::connectors::Linked], mcp: &[crate::mcp::McpTool], name: &str) -> bool {
-    if matches!(name, WEB_SEARCH | FETCH_URL | TASK) || generate::is_generate(name) || sources.iter().any(|s| s.tool == name) {
+    // (agents that are waited for run side by side like `task`)
+    if matches!(name, WEB_SEARCH | FETCH_URL | TASK | crate::agents::START) || generate::is_generate(name) || sources.iter().any(|s| s.tool == name) {
         return true;
     }
     if crate::user_connectors::mail_reads(name) && !mcp.iter().any(|t| t.def.name == name) {
@@ -1013,6 +1092,17 @@ fn run_agent<'a>(job: &'a Job, hub: &'a Hub, call: &'a ToolCall, t: &'a Tooling<
         hub.publish(part("running", 0, "", None));
         let kind = job.model.kind();
         let mut req = t.agent.clone();
+        // a type of the administrators': its instructions, and only tools that read when it says so
+        let of_type = call.input["type"].as_str().and_then(|k| job.settings.agents.find(k));
+        let read_only = of_type.is_some_and(|k| k.read_only);
+        if let Some(k) = of_type {
+            if !k.prompt.trim().is_empty() {
+                req.system = Some(format!("{}\n\n{}", req.system.as_deref().unwrap_or_default(), k.prompt.trim()));
+            }
+            if read_only {
+                req.tools.retain(|d| reads_only(job, t.sources, t.mcp, &d.name));
+            }
+        }
         let mut messages = vec![Msg::user(prompt)];
         let mut budget = t.agent_calls;
         let mut steps = 0usize;
@@ -1039,16 +1129,42 @@ fn run_agent<'a>(job: &'a Job, hub: &'a Hub, call: &'a ToolCall, t: &'a Tooling<
                             Msg::Plain { role: Role::Assistant, content }
                         }
                     });
-                    let mut results = Vec::new();
-                    for c in &o.tool_calls {
-                        let (content, is_error) = if budget == 0 {
+                    let reads: Vec<bool> = o.tool_calls.iter().map(|c| reads_only(job, t.sources, t.mcp, &c.name)).collect();
+                    let within: Vec<bool> = o
+                        .tool_calls
+                        .iter()
+                        .map(|_| {
+                            budget > 0 && {
+                                budget -= 1;
+                                steps += 1;
+                                true
+                            }
+                        })
+                        .collect();
+                    hub.publish(part("running", steps, "", None));
+                    let id = &id;
+                    let one = |c, ok: bool, reads: bool| async move {
+                        if !ok {
                             ("Tool call limit reached for this task. Report what you have.".to_string(), true)
+                        } else if read_only && !reads {
+                            ("This sub-agent may only use tools that read.".to_string(), true)
                         } else {
-                            budget -= 1;
-                            steps += 1;
-                            hub.publish(part("running", steps, "", None));
-                            run_tool(job, hub, c, t, Some(&id)).await
-                        };
+                            run_tool(job, hub, c, t, Some(id)).await
+                        }
+                    };
+                    // calls that only read run at the same time; a turn with others one after another
+                    let calls = &o.tool_calls;
+                    let outs = if reads.iter().all(|r| *r) {
+                        futures::future::join_all(calls.iter().zip(&within).zip(&reads).map(|((c, ok), r)| one(c, *ok, *r))).await
+                    } else {
+                        let mut outs = Vec::new();
+                        for ((c, ok), r) in calls.iter().zip(&within).zip(&reads) {
+                            outs.push(one(c, *ok, *r).await);
+                        }
+                        outs
+                    };
+                    let mut results = Vec::new();
+                    for (c, (content, is_error)) in o.tool_calls.iter().zip(outs) {
                         results.push(Block::ToolResult { id: c.id.clone(), content, is_error, media: t.returned(c) });
                     }
                     messages.push(Msg::Plain { role: Role::User, content: results });
@@ -1080,9 +1196,22 @@ async fn run_tool(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, agent:
     if let Some(over) = over_budget(job).await {
         return (over, true);
     }
+    // an agent that only reads
+    if job.agent.as_ref().is_some_and(|a| a.read_only) && !reads_only(job, sources, t.mcp, &call.name) {
+        return ("You may only use tools that read.".into(), true);
+    }
     let started = Instant::now();
     if generate::is_generate(&call.name) && !t.generators.is_empty() {
         return generate::run(job, hub, call, t, agent).await;
+    }
+    // sub-agents: inside this answer, or with a chat of their own (ours win over a service's tool of the same name)
+    if agent.is_none() && subagents(job) {
+        if call.name == TASK && t.agent_calls > 0 {
+            return run_agent(job, hub, call, t).await;
+        }
+        if crate::agents::is_tool(&call.name) && crate::agents::may_start(job) {
+            return crate::agents::run(job, hub, call, cancel).await;
+        }
     }
     let ours = call.name == WEB_SEARCH || call.name == FETCH_URL || sources.iter().any(|s| s.tool == call.name);
     if !ours && let Some(tool) = t.mcp.iter().find(|m| m.def.name == call.name) {
@@ -1091,13 +1220,11 @@ async fn run_tool(job: &Job, hub: &Hub, call: &ToolCall, t: &Tooling<'_>, agent:
     if !ours && let Some(mail) = t.mail.filter(|m| m.has(&call.name)) {
         return run_mail_tool(job, hub, mail, call, t, agent).await;
     }
-    if !ours && let Some(session) = &job.desktop {
-        if call.name == TASK && agent.is_none() && session.policy.general.subagents {
-            return run_agent(job, hub, call, t).await;
-        }
-        if let Some(tool) = session.find(&call.name) {
-            return run_desktop_tool(job, hub, session, tool, call, cancel, agent, t.media).await;
-        }
+    if !ours
+        && let Some(session) = &job.desktop
+        && let Some(tool) = session.find(&call.name)
+    {
+        return run_desktop_tool(job, hub, session, tool, call, cancel, agent, t.media).await;
     }
     if let Some(src) = sources.iter().find(|s| s.tool == call.name) {
         let query = call.input["query"].as_str().unwrap_or_default().trim().to_string();

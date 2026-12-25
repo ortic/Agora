@@ -227,7 +227,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   const qc = useQueryClient()
   const chats = useQuery({
     queryKey: ['chats', q],
-    queryFn: () => api.get<ChatSummary[]>(`/chats${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`),
+    queryFn: () => api.get<ChatSummary[]>(`/chats?agents=true${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ''}`),
     placeholderData: (prev) => prev,
     // answers go on without the browser: follow them closely while some are being written
     refetchInterval: (query) => (query.state.data?.some((c) => c.answering) ? 3000 : 30000),
@@ -260,9 +260,27 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   // the open chat stays in the list (it is read as soon as it's open); a search looks through all chats
   const openId = location.pathname.match(/^\/c\/([^/]+)/)?.[1]
   const filter = q && prefs.filter === 'new' ? 'all' : prefs.filter
+  // the chats of sub-agents show under the chat that started them: while one of the family is open, or one of them wants attention
+  const agents = useMemo(() => {
+    const all = chats.data ?? []
+    const top = new Set(all.filter((c) => !c.parentId).map((c) => c.id))
+    const family = all.find((c) => c.id === openId)?.parentId ?? openId
+    const out = new Map<string, ChatSummary[]>()
+    for (const c of all) {
+      if (!c.parentId || !top.has(c.parentId)) continue
+      if (c.parentId !== family && !c.answering && !c.unread && !waiting.has(c.id)) continue
+      out.set(c.parentId, [...(out.get(c.parentId) ?? []), c])
+    }
+    return out
+  }, [chats.data, waiting, openId])
   const shown = useMemo(
-    () => (chats.data ?? []).filter((c) => c.id === openId || keep(c, filter, waiting.has(c.id))),
-    [chats.data, filter, waiting, openId],
+    () =>
+      (chats.data ?? []).filter((c) => {
+        if (c.parentId) return false
+        const sub = agents.get(c.id) ?? []
+        return c.id === openId || sub.some((a) => a.id === openId) || keep(c, filter, waiting.has(c.id)) || sub.some((a) => keep(a, filter, waiting.has(a.id)) && filter !== 'all' && filter !== 'noProject' && filter !== 'pinned' && filter !== 'scheduled')
+      }),
+    [chats.data, filter, waiting, openId, agents],
   )
   const newCount = chats.data?.filter((c) => keep(c, 'new', waiting.has(c.id))).length ?? 0
   const groups = useMemo(() => groupChats(shown, prefs.group), [shown, prefs.group])
@@ -384,7 +402,11 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
                     <span className="count">{items.length}</span>
                   </div>
                 )}
-                {!collapsed && items.map((c) => <ChatItem key={c.id} chat={c} waiting={waiting.has(c.id)} showProject={prefs.group !== 'project'} />)}
+                {!collapsed &&
+                  items.flatMap((c) => [
+                    <ChatItem key={c.id} chat={c} waiting={waiting.has(c.id)} showProject={prefs.group !== 'project'} />,
+                    ...(agents.get(c.id) ?? []).map((a) => <ChatItem key={a.id} chat={a} waiting={waiting.has(a.id)} showProject={false} sub />),
+                  ])}
               </div>
             )
           })}
@@ -495,7 +517,7 @@ function scheduleTitle(s: NonNullable<ChatSummary['schedule']>): string {
   return `Scheduled ${s.label}, next ${next}${s.lastError ? `. Last time: ${s.lastError}` : ''}`
 }
 
-function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: boolean; showProject: boolean }) {
+function ChatItem({ chat, waiting, showProject, sub }: { chat: ChatSummary; waiting: boolean; showProject: boolean; /** a sub-agent's chat, under the chat that started it */ sub?: boolean }) {
   const { id } = useParams()
   const active = location.pathname === `/c/${chat.id}` || id === chat.id
   const [editing, setEditing] = useState(false)
@@ -540,9 +562,9 @@ function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: 
   return (
     <Link
       to={`/c/${chat.id}`}
-      className={`chat-item${active ? ' active' : ''}${waiting ? ' waiting' : chat.answering ? ' answering' : chat.unread ? ' unread' : chat.schedule ? ' scheduled' : ' quiet'}`}
+      className={`chat-item${sub ? ' sub' : ''}${active ? ' active' : ''}${waiting ? ' waiting' : chat.answering ? ' answering' : chat.unread ? ' unread' : chat.schedule ? ' scheduled' : ' quiet'}`}
       aria-current={active ? 'page' : undefined}
-      title={waiting ? 'Waiting for you: the model wants to run something' : chat.answering ? 'Answering…' : chat.unread ? 'New answer' : chat.schedule ? scheduleTitle(chat.schedule) : undefined}
+      title={waiting ? 'Waiting for you: the model wants to run something' : chat.answering ? (sub ? 'A sub-agent at work' : 'Answering…') : chat.unread ? 'New answer' : chat.schedule ? scheduleTitle(chat.schedule) : sub ? 'The chat of a sub-agent' : undefined}
     >
       {waiting ? (
         <span className="waiting-dot" aria-label="Waiting for you" />
@@ -557,9 +579,11 @@ function ChatItem({ chat, waiting, showProject }: { chat: ChatSummary; waiting: 
       <span className="title">{chat.title}</span>
       {showProject && chat.project && <span className="project-tag" title={`In the project ${chat.project}`}>{chat.project}</span>}
       <span className="actions" onClick={(e) => e.preventDefault()}>
-        <button className="icon-btn" title={chat.pinned ? 'Unpin' : 'Pin'} aria-label={chat.pinned ? 'Unpin' : 'Pin'} onClick={() => update.mutate({ pinned: !chat.pinned })}>
-          {chat.pinned ? <PinOff size={14} /> : <Pin size={14} />}
-        </button>
+        {!sub && (
+          <button className="icon-btn" title={chat.pinned ? 'Unpin' : 'Pin'} aria-label={chat.pinned ? 'Unpin' : 'Pin'} onClick={() => update.mutate({ pinned: !chat.pinned })}>
+            {chat.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+          </button>
+        )}
         <button className="icon-btn" title="Rename" aria-label="Rename" onClick={() => setEditing(true)}>
           <Pencil size={14} />
         </button>

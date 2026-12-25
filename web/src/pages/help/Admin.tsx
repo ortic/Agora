@@ -193,6 +193,11 @@ export function Access() {
           <li><Link to="/admin/usage">Usage</Link> shows cost and tokens per day, person, model and group, with a CSV export.</li>
         </ul>
       </Section>
+      <Section title="Sub-agents">
+        <p>
+          Under <Link to="/admin/settings">Settings</Link>: whether models may hand parts of the work to sub-agents, how many may run at once per person, how many levels deep sub-agents may start their own, and the kinds of sub-agents you define (a name, what it is for, instructions, a model of its own, only the tools that read). A sub-agent with a chat of its own is an ordinary chat of the person: it has their tools and permissions, asks them before what needs their confirmation, is audited and counts towards their budget. One that runs in the background reports into the chat that started it when it is done. In cloud environments a sub-agent can work in a git worktree of its own, on a branch <code>agent/…</code>.
+        </p>
+      </Section>
       <Section title="What people are told">
         <p style={{ marginBottom: 0 }}>
           Under <Link to="/admin/settings">Settings</Link>: instructions that every model gets, a notice shown under the message box (for example what must not be entered), and whether people may give a chat instructions of their own. The same switch decides whether the instructions of people's projects reach the model; a project's files always do.

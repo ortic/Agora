@@ -285,7 +285,7 @@ export function ChatPage({ me }: { me: Me }) {
   const shownFrom = useRef<'cache' | 'server' | null>(null)
   /** the copy is shown and the server's is on its way: nothing is sent from it meanwhile */
   const refreshing = !!id && loadedFor.current !== id && shownFrom.current === 'cache'
-  const chatRow = useRef<{ chat: Chat; project: string | null } | null>(null)
+  const chatRow = useRef<{ chat: Chat; project: string | null; parent?: ChatData['parent'] } | null>(null)
 
   // load the chat into local state: the copy kept here first (if any), then the server's (once per chat)
   useEffect(() => {
@@ -295,7 +295,7 @@ export function ChatPage({ me }: { me: Me }) {
     const first = !shownFrom.current
     shownFrom.current = fresh ? 'server' : 'cache'
     if (fresh) loadedFor.current = fresh.chat.id
-    chatRow.current = { chat: d.chat, project: d.project }
+    chatRow.current = { chat: d.chat, project: d.project, parent: d.parent }
     const c = d.chat
     setMessages(Object.fromEntries(d.messages.map((m) => [m.id, m])))
     setLeafId(c.leafId)
@@ -860,7 +860,7 @@ export function ChatPage({ me }: { me: Me }) {
   keepRef.current = () => {
     const row = chatRow.current
     if (!id || !userId || !row || loadedFor.current !== id || !Object.keys(messages).length) return
-    keepChat(userId, { chat: { ...row.chat, title, leafId }, project: row.project, messages: Object.values(messages), live: [] })
+    keepChat(userId, { chat: { ...row.chat, title, leafId }, project: row.project, parent: row.parent, messages: Object.values(messages), live: [] })
   }
   useEffect(() => {
     if (!busy) keepRef.current()
@@ -1106,6 +1106,10 @@ export function ChatPage({ me }: { me: Me }) {
     return <div className="empty-state"><div className="inner"><h1>Chat not found</h1><p className="muted">It may have been deleted.</p></div></div>
   }
 
+  // a sub-agent's chat says whose it is
+  const shownChat = data.data?.chat.id === id ? data.data : cached?.chat.id === id ? cached : null
+  const agentOf = id && shownChat?.parent ? { parent: shownChat.parent, agent: shownChat.chat.agent } : null
+
   return (
     <>
       <header className="chat-header">
@@ -1135,6 +1139,21 @@ export function ChatPage({ me }: { me: Me }) {
           </button>
         )}
       </header>
+      {agentOf && (
+        <div className="agent-banner">
+          <Bot size={14} />
+          <span>
+            Sub-agent of <Link to={`/c/${agentOf.parent.id}`}>{agentOf.parent.title || 'a chat'}</Link>
+            {agentOf.agent?.worktree && (
+              <>
+                {' '}· worktree <code>{agentOf.agent.worktree}</code>
+                {agentOf.agent.branch && <> on branch <code>{agentOf.agent.branch}</code></>}
+              </>
+            )}
+            {agentOf.agent?.background && !agentOf.agent.reported && ' · reports back when it is done'}
+          </span>
+        </div>
+      )}
       {path.length === 0 && !id ? (
         <div className="empty-state">
           <div className="inner">
@@ -1988,11 +2007,14 @@ const AssistantMessage = memo(function AssistantMessage(props: { m: Message; mod
 /** What the model is busy with while nothing of it shows yet. */
 function activityText(a: Activity): string {
   if (a.kind === 'thinking') return 'Thinking…'
+  // the server writes as many answers at once as it may: this one waits in line
+  if (a.kind === 'queued') return a.ahead > 0 ? `Waiting for a free place on the server (${a.ahead} ahead)…` : 'Waiting for a free place on the server…'
   const what: Record<string, string> = {
     write_file: 'Writing a file',
     edit_file: 'Writing an edit to a file',
     run_command: 'Writing a command',
     Task: 'Briefing a sub-agent',
+    Agent: 'Briefing a sub-agent',
   }
   // short calls are there at once: the size only says something for long ones
   const size = a.chars >= 2000 ? ` (${a.chars >= 100_000 ? Math.round(a.chars / 1000) : (a.chars / 1000).toFixed(1)} KB so far)` : ''
@@ -2195,14 +2217,22 @@ function PartView({ p, live, commands }: { p: Part; live: boolean; commands?: Ma
   }
   if (p.type === 'attachment') return null
   if (p.type === 'agent') {
+    // (`type` is the part's own kind: the server sends the agent type's name beside it)
+    const agentType = p.agentType ?? null
     return (
       <details className="tool">
         <summary>
           {p.status === 'running' ? <span className="spinner" /> : <Bot size={14} />}
-          <span>Sub-agent</span>
+          <span>{agentType ? `Sub-agent (${agentType})` : 'Sub-agent'}</span>
           <span className="q" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{p.description}</span>
           <span className="grow" />
           {p.steps > 0 && <span className="faint">{plural(p.steps, 'step')}</span>}
+          {p.status === 'background' && <span className="faint" title="It goes on after this answer and reports back into the chat when it is done">Runs in the background</span>}
+          {p.chat && (
+            <Link to={`/c/${p.chat}`} className="agent-open" title="Open the sub-agent's own chat: read along, or write to it" onClick={(e) => e.stopPropagation()}>
+              Open
+            </Link>
+          )}
           {(p.status === 'error' || p.status === 'stopped') && <span className="error-text">{p.status === 'stopped' ? 'Stopped' : 'Failed'}</span>}
         </summary>
         <div className="tool-body">

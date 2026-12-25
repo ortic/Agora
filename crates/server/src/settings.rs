@@ -21,6 +21,9 @@ pub struct Settings {
     pub default_monthly_budget_usd: Option<f64>,
     /// Model requests per person per minute (`None`: unlimited).
     pub rate_limit_per_minute: Option<u32>,
+    /// Answers the server writes at once, over all people: chats, their sub-agents, schedules
+    /// (`None`: unlimited). One more waits in line until another ends (see `gate`).
+    pub max_running_answers: Option<u32>,
     /// Model new chats start with.
     pub default_model_id: Option<Uuid>,
     /// Model that writes chat titles (`None`: the chat's own model; titles cost a little).
@@ -35,6 +38,51 @@ pub struct Settings {
     pub personal_connectors: bool,
     pub web_search: WebSearch,
     pub speech: Speech,
+    pub agents: Agents,
+}
+
+/// Sub-agents: other instances of a model that an answer hands parts of its work to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Agents {
+    /// May models hand work to sub-agents at all? (With the tools of a computer or a cloud
+    /// environment, the Desktop settings must allow it too.)
+    pub enabled: bool,
+    /// Tool calls one sub-agent inside an answer (`task`) may make, where the Desktop settings don't say.
+    pub max_tool_calls: u32,
+    /// Agents with a chat of their own one person may have running at once.
+    pub max_running: u32,
+    /// How many levels of agents may start agents (0: none have a chat of their own).
+    pub max_depth: u32,
+    pub types: Vec<AgentType>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Agents { enabled: true, max_tool_calls: 30, max_running: 4, max_depth: 1, types: vec![] }
+    }
+}
+
+/// A kind of sub-agent the administrators defined ("explorer", "reviewer", …).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentType {
+    pub name: String,
+    /// what the model is told it is for
+    pub description: String,
+    /// its instructions
+    pub prompt: String,
+    /// the model of its chat (`None`: the model that starts it); a sub-agent inside an answer keeps that answer's model
+    pub model_id: Option<Uuid>,
+    /// only tools that read
+    pub read_only: bool,
+}
+
+impl Agents {
+    pub fn find(&self, name: &str) -> Option<&AgentType> {
+        let name = name.trim();
+        self.types.iter().find(|t| !name.is_empty() && t.name.trim().eq_ignore_ascii_case(name))
+    }
 }
 
 /// Dictation and reading aloud. Each is off, done by the person's browser (nothing passes
@@ -109,6 +157,7 @@ impl Default for Settings {
             audit_retention_days: None,
             default_monthly_budget_usd: None,
             rate_limit_per_minute: Some(30),
+            max_running_answers: None,
             default_model_id: None,
             title_model_id: None,
             system_prompt: None,
@@ -117,6 +166,7 @@ impl Default for Settings {
             personal_connectors: true,
             web_search: WebSearch::default(),
             speech: Speech::default(),
+            agents: Agents::default(),
         }
     }
 }

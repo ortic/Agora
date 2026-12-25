@@ -98,6 +98,12 @@ when they roll such a tool out.
 - **Local models for everyone**: the app starts model servers on the person's computer when their model is asked for (**llama-server** / llama.cpp, Ollama, or servers for speech, pictures and video) and stops them when idle, within a GPU memory budget; people allowed to *Share models* offer them to the whole organization. Requests go down the app's connection (the server needn't reach the computer); access, budgets, usage and audit apply as for any model
 - **Nothing is available until an administrator grants it**: the app itself, code, the browser and each connector, to everyone or to groups; allowed container images, allowed and blocked sites, and whether the person confirms each change
 - **Long work** (also in cloud environments): no limit on tool calls unless you set one, a time limit per answer, and a model can hand parts of the work to **sub-agents** with a context of their own (admins can turn that off), calls that only read run at the same time, and a conversation that outgrows the model's context window is **summarized** and goes on; a project's `AGENTS.md` or `CLAUDE.md` and its notes in `.agora/memory.md` are given to the model
+- **Sub-agents**: a model with tools can hand work to other instances of a model. A quick one runs inside the answer (`task`); a larger
+  one gets a **chat of its own** (`start_agent`) that you can open, read along and write into, and that is stored, metered and audited
+  like any chat. The answer waits for its report, or lets it work **in the background**: the report then comes with `wait_agents`, or
+  the server sends it into the chat as a message when the agent is done (also with the browser closed). In a cloud environment an agent
+  can work in a **git worktree** of its own on a branch `agent/<id>`. Administrators set how many run at once per person, whether agents
+  may start agents, and define **kinds of agents** (instructions, a model, only tools that read) under Administration → Settings
 - **Slash commands** for the app are defined by administrators (`/name` stands for a prompt); commands from people's own files can be turned off
 - Devices sign in through the browser (so single sign-on applies), are listed per person and can be signed out by them or by an administrator
 - **Every tool call is recorded**: who, which computer, which tool with which input, how it ended; in the audit log too

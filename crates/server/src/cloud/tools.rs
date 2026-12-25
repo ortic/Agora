@@ -66,6 +66,23 @@ impl Workspace {
         Ok((r.stdout, r.stderr.trim().to_string(), r.code))
     }
 
+    /// A git worktree of the folder's repository for one agent, on a branch of its own
+    /// (`agent/<name>`, from the current commit); returns its path relative to the folder.
+    /// Worktrees are kept out of the repository's status (`.git/info/exclude`).
+    pub async fn add_worktree(&self, name: &str) -> Result<String, String> {
+        let rel = format!(".worktrees/agent-{name}");
+        let script = "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo 'the folder is not a git repository' >&2; exit 3; }\n\
+             git rev-parse --verify -q HEAD >/dev/null || { echo 'the repository has no commit yet' >&2; exit 3; }\n\
+             ex=\"$(git rev-parse --git-common-dir)/info/exclude\"; mkdir -p \"$(dirname \"$ex\")\"\n\
+             grep -qxF '/.worktrees/' \"$ex\" 2>/dev/null || echo '/.worktrees/' >> \"$ex\"\n\
+             git worktree add -q -b \"$2\" \"$1\" >&2";
+        let (_, err, code) = self.sh(script, &[&rel, &format!("agent/{name}")], None).await?;
+        if code != 0 {
+            return Err(if err.is_empty() { format!("git worktree add failed ({code})") } else { err });
+        }
+        Ok(rel)
+    }
+
     /// Makes the folder (cloning `git_url` into it the first time) and reads what the model
     /// should know about the project.
     pub async fn prepare(&self, git_url: Option<&str>) -> Result<Info, String> {

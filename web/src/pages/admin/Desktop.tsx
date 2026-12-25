@@ -329,7 +329,9 @@ function FeatureCard({ k, title, about, feature, groups }: { k: FeatureKey; titl
               <option value="on">Models may hand parts of the work to sub-agents</option>
               <option value="off">Off</option>
             </select>
-            <div className="hint">A sub-agent is the same model with the same tools and an empty context. Its model calls are billed like any other.</div>
+            <div className="hint">
+              For answers that use the tools of the person's computer or of a cloud environment; for all other answers, and for the kinds of sub-agents and their limits, see <Link to="/admin/settings">Settings</Link>. A sub-agent has the same tools and an empty context. Its model calls are billed like any other.
+            </div>
           </label>
           {f.subagents && (
             <label className="field">

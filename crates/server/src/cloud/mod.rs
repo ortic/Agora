@@ -617,6 +617,25 @@ pub struct Target {
 }
 
 impl Target {
+    /// The same place, but in a git worktree of the folder (`rel`, relative to it): where an
+    /// agent with a worktree of its own works.
+    pub fn in_worktree(&self, rel: &str) -> Target {
+        Target {
+            env: self.env.clone(),
+            config: self.config.clone(),
+            shared: self.shared.clone(),
+            project: self.project.clone(),
+            folder: self.folder.clone(),
+            // (the worktree is made when the agent starts: nothing is cloned into it)
+            git_url: None,
+            auto: self.auto.clone(),
+            workspace: tools::Workspace { vm: self.workspace.vm.clone(), root: format!("{}/{rel}", self.workspace.root) },
+            prepared: Mutex::new(None),
+            app: Mutex::new(None),
+            extra_ports: Mutex::new(vec![]),
+        }
+    }
+
     pub fn env_id(&self) -> Uuid {
         self.env.id
     }

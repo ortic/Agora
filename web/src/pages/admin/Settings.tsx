@@ -11,6 +11,7 @@ interface OrgSettings {
   auditRetentionDays: number | null
   defaultMonthlyBudgetUsd: number | null
   rateLimitPerMinute: number | null
+  maxRunningAnswers: number | null
   defaultModelId: string | null
   titleModelId: string | null
   systemPrompt: string | null
@@ -39,8 +40,28 @@ interface OrgSettings {
     voices: string[]
     outputPricePerMillionChars: number
   }
+  /** sub-agents: work a model hands to another instance (absent on a server that doesn't know them) */
+  agents?: AgentSettings
   authProviders: { id: string; name: string; type: string }[]
 }
+
+interface AgentType {
+  name: string
+  description: string
+  prompt: string
+  modelId: string | null
+  readOnly: boolean
+}
+
+interface AgentSettings {
+  enabled: boolean
+  maxToolCalls: number
+  maxRunning: number
+  maxDepth: number
+  types: AgentType[]
+}
+
+const NO_AGENTS: AgentSettings = { enabled: true, maxToolCalls: 30, maxRunning: 4, maxDepth: 1, types: [] }
 
 interface ProviderRow {
   id: string
@@ -71,6 +92,8 @@ export function SettingsAdmin() {
       const { authProviders: _, ...rest } = s!
       return api.put<OrgSettings>('/admin/settings', {
         ...rest,
+        // (types without a name are rows that were added and left empty)
+        agents: rest.agents && { ...rest.agents, types: rest.agents.types.map((t) => ({ ...t, name: t.name.trim() })).filter((t) => t.name) },
         webSearch: { ...rest.webSearch, blockedDomains: blocked.split(/[\s,]+/).filter(Boolean) },
         speech: { ...rest.speech, voices: voices.split(/[\n,]+/).map((v) => v.trim()).filter(Boolean) },
       })
@@ -88,6 +111,10 @@ export function SettingsAdmin() {
   const ws = s.webSearch
   const setWs = (p: Partial<OrgSettings['webSearch']>) => setS({ ...s, webSearch: { ...ws, ...p } })
   const numOrNull = (v: string) => (v.trim() === '' ? null : Number(v))
+  const ag = s.agents ?? NO_AGENTS
+  const setAg = (p: Partial<AgentSettings>) => setS({ ...s, agents: { ...ag, ...p } })
+  const setType = (i: number, p: Partial<AgentType>) => setAg({ types: ag.types.map((t, n) => (n === i ? { ...t, ...p } : t)) })
+  const count = (v: string, min: number, max: number, or: number) => (Number.isFinite(parseInt(v, 10)) ? Math.min(max, Math.max(min, parseInt(v, 10))) : or)
   const sp = s.speech
   const setSp = (p: Partial<OrgSettings['speech']>) => setS({ ...s, speech: { ...sp, ...p } })
   const providerSelect = (value: string | null, onChange: (id: string | null) => void) => (
@@ -150,6 +177,11 @@ export function SettingsAdmin() {
           <span>Requests per person per minute</span>
           <input className="input" inputMode="numeric" value={s.rateLimitPerMinute ?? ''} onChange={(e) => setS({ ...s, rateLimitPerMinute: numOrNull(e.target.value) })} placeholder="unlimited" />
         </label>
+        <label className="field">
+          <span>Answers written at once, on the whole server</span>
+          <input className="input" inputMode="numeric" value={s.maxRunningAnswers ?? ''} onChange={(e) => setS({ ...s, maxRunningAnswers: numOrNull(e.target.value) })} placeholder="unlimited" />
+          <div className="hint">Counts every chat being answered, sub-agents and schedules included. One more waits in line and starts when another ends; the chat shows that it waits.</div>
+        </label>
       </div>
 
       <h2>Web search</h2>
@@ -198,6 +230,84 @@ export function SettingsAdmin() {
         <span>Blocked domains</span>
         <textarea className="input mono" rows={3} value={blocked} onChange={(e) => setBlocked(e.target.value)} placeholder={'one per line, subdomains included\nexample.com'} />
       </label>
+
+      <h2>Sub-agents</h2>
+      <label className="field">
+        <span>Sub-agents</span>
+        <select className="input" value={ag.enabled ? 'on' : 'off'} onChange={(e) => setAg({ enabled: e.target.value === 'on' })}>
+          <option value="on">Models may hand parts of the work to sub-agents</option>
+          <option value="off">Off</option>
+        </select>
+        <div className="hint">
+          A sub-agent starts with an empty context and reports back when it is done. It works in a chat of its own, which the person can open, read and write
+          into; it can also run in the background and report later. For a quick lookup a model can use one that runs inside the answer instead. Everything a
+          sub-agent does counts towards the person's budget.
+        </div>
+      </label>
+      {ag.enabled && (
+        <>
+          <div className="two-col">
+            <label className="field">
+              <span>Sub-agents running at once, per person</span>
+              <input className="input" inputMode="numeric" value={ag.maxRunning} onChange={(e) => setAg({ maxRunning: count(e.target.value, 1, 50, 4) })} />
+            </label>
+            <label className="field">
+              <span>Tool calls of a sub-agent inside an answer</span>
+              <input className="input" inputMode="numeric" value={ag.maxToolCalls} onChange={(e) => setAg({ maxToolCalls: count(e.target.value, 1, 200, 30) })} />
+              <div className="hint">One with a chat of its own has the limits of any answer.</div>
+            </label>
+          </div>
+          <label className="field">
+            <span>Levels</span>
+            <select className="input" value={ag.maxDepth} onChange={(e) => setAg({ maxDepth: Number(e.target.value) })}>
+              <option value={0}>Only sub-agents inside an answer (none with a chat of its own)</option>
+              <option value={1}>A chat starts sub-agents; they start none</option>
+              <option value={2}>Sub-agents may start sub-agents of their own (2 levels)</option>
+              <option value={3}>3 levels</option>
+            </select>
+          </label>
+          <div className="field">
+            <span>Kinds of sub-agents</span>
+            <div className="hint" style={{ marginBottom: 8 }}>
+              Without any, a sub-agent is the chat's model with the chat's tools. A kind gives it instructions of its own, another model (a cheaper one for
+              searching, say) or only the tools that read. The model chooses a kind by its name and description.
+            </div>
+            {ag.types.map((t, i) => (
+              <div key={i} className="card" style={{ padding: 12, marginBottom: 10 }}>
+                <div className="two-col">
+                  <label className="field">
+                    <span>Name</span>
+                    <input className="input" value={t.name} onChange={(e) => setType(i, { name: e.target.value })} placeholder="explore" />
+                  </label>
+                  <label className="field">
+                    <span>Model</span>
+                    <select className="input" value={t.modelId ?? ''} onChange={(e) => setType(i, { modelId: e.target.value || null })}>
+                      <option value="">The chat's model</option>
+                      {models.data?.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                    </select>
+                  </label>
+                </div>
+                <label className="field">
+                  <span>What it is for (the model reads this to choose)</span>
+                  <input className="input" value={t.description} onChange={(e) => setType(i, { description: e.target.value })} placeholder="Searches the code and reports where things are; changes nothing" />
+                </label>
+                <label className="field">
+                  <span>Instructions for the sub-agent</span>
+                  <textarea className="input" rows={3} value={t.prompt} onChange={(e) => setType(i, { prompt: e.target.value })} />
+                </label>
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <label className="check" style={{ margin: 0 }}>
+                    <input type="checkbox" checked={t.readOnly} onChange={(e) => setType(i, { readOnly: e.target.checked })} />
+                    <span>Only tools that read (no commands, no changes to files, nothing sent)</span>
+                  </label>
+                  <button className="btn" onClick={() => setAg({ types: ag.types.filter((_, n) => n !== i) })}>Remove</button>
+                </div>
+              </div>
+            ))}
+            <button className="btn" onClick={() => setAg({ types: [...ag.types, { name: '', description: '', prompt: '', modelId: null, readOnly: false }] })}>Add a kind</button>
+          </div>
+        </>
+      )}
 
       <h2>Speech</h2>
       <label className="field">
