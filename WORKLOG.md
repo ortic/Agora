@@ -1045,3 +1045,16 @@ Server side of the design "running and sharing local model servers" (app side: A
 - Verified: a test of the script in a scratch repository, and end to end in a real (nested) cloud environment with a mock model: merged,
   idle, nested and still working agents removed; an unmerged commit and a new file kept; the unmerged one removed by the housekeeping
   after it was merged and the server restarted.
+
+### The chat list's filters and sub-agents (same day; also in the Desktop and Android apps)
+
+- "Unread & active", "Active" and "Unread" go for each sub-agent's chat by itself (`chatEntries` in `Layout.tsx`): before, all agents of
+  the open chat showed, finished ones too, and "Active" listed unread ones. The open chat stays.
+- Agents of agents show under the topmost chat (they were counted on the tab but never listed), and an agent whose chat isn't in the
+  list (a search that found only the agent, a chat past the list's limit) is an entry itself. A search shows every agent it found. A
+  folded group's dot counts the agents in it.
+- Server: an agent stopped with its parent's answer stayed unread for good (it ended after it had been marked read); `answered_at` is
+  now set before the message is done, so that marking a report as read always comes after it.
+- The Desktop and Android apps have the same rules and now load the list again by themselves (before, only after something was done in them).
+- Verified: agents stopped, waited for, in the foreground and in the background against a mock model; the web list's filters in Chromium with faked chats;
+  unit tests of the rules in both apps. Not verified: the apps' own reloading of the list on a device.

@@ -712,10 +712,12 @@ async fn settle(state: &AppState, chat_id: Uuid) -> anyhow::Result<()> {
         for (_, _, _, agent, _) in children(state, chat_id, None).await.map_err(anyhow::Error::msg)? {
             close_card(state, &agent, "It was stopped with the answer.", true).await;
         }
-        sqlx::query("UPDATE chats SET agent = agent || '{\"reported\": true}'::jsonb WHERE parent_chat_id = $1 AND agent IS NOT NULL")
+        sqlx::query("UPDATE chats SET agent = agent || '{\"reported\": true}'::jsonb, read_at = now() WHERE parent_chat_id = $1 AND agent IS NOT NULL")
             .bind(chat_id)
             .execute(&state.db)
             .await?;
+        // an agent that was stopped has nothing new to read (it ends after the answer that stopped it)
+        sqlx::query("UPDATE chats SET read_at = now() WHERE id = $1 AND parent_chat_id IS NOT NULL").bind(chat_id).execute(&state.db).await?;
     } else {
         // agents that finished while this answer was written and weren't waited for
         deliver(state, chat_id).await?;

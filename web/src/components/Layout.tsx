@@ -122,6 +122,42 @@ function Attention({ items, waiting }: { items: ChatSummary[]; waiting: Set<stri
   return null
 }
 
+/**
+ * The list's entries under a filter, each with the chats of sub-agents shown under it (also those
+ * of its agents' agents). "Unread & active", "Active" and "Unread" go for every chat by itself:
+ * only the agents that match show, and keep the chat above them in the list. Otherwise agents show
+ * while one of the family is open, when they want attention, or when a search found them. An agent
+ * whose chat isn't in the list (a search that found only the agent, a very long list) is an entry
+ * itself. The open chat always stays.
+ */
+function chatEntries(all: ChatSummary[], filter: Filter, waiting: Set<string>, openId: string | undefined, searching: boolean) {
+  const byId = new Map(all.map((c) => [c.id, c]))
+  const rootOf = (c: ChatSummary) => {
+    for (let depth = 0; depth < 20; depth++) {
+      const parent = c.parentId ? byId.get(c.parentId) : undefined
+      if (!parent) break
+      c = parent
+    }
+    return c
+  }
+  const each = filter === 'new' || filter === 'active' || filter === 'unread'
+  const open = openId ? byId.get(openId) : undefined
+  const family = open && rootOf(open).id
+  const wanted = (c: ChatSummary) => searching || keep(c, 'new', waiting.has(c.id))
+  const agents = new Map<string, ChatSummary[]>()
+  for (const c of all) {
+    const root = rootOf(c)
+    if (root === c) continue
+    if (c.id === openId || (each ? keep(c, filter, waiting.has(c.id)) : root.id === family || wanted(c))) agents.set(root.id, [...(agents.get(root.id) ?? []), c])
+  }
+  const shown = all.filter((c) => {
+    if (rootOf(c) !== c) return false
+    if (c.id === family || (each && agents.has(c.id))) return true
+    return keep(c, filter, waiting.has(c.id)) && (!c.parentId || wanted(c))
+  })
+  return { shown, agents }
+}
+
 /** The chat list's menu: search, filter, grouping. */
 function ChatListMenu({
   prefs,
@@ -260,28 +296,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   // the open chat stays in the list (it is read as soon as it's open); a search looks through all chats
   const openId = location.pathname.match(/^\/c\/([^/]+)/)?.[1]
   const filter = q && prefs.filter === 'new' ? 'all' : prefs.filter
-  // the chats of sub-agents show under the chat that started them: while one of the family is open, or one of them wants attention
-  const agents = useMemo(() => {
-    const all = chats.data ?? []
-    const top = new Set(all.filter((c) => !c.parentId).map((c) => c.id))
-    const family = all.find((c) => c.id === openId)?.parentId ?? openId
-    const out = new Map<string, ChatSummary[]>()
-    for (const c of all) {
-      if (!c.parentId || !top.has(c.parentId)) continue
-      if (c.parentId !== family && !c.answering && !c.unread && !waiting.has(c.id)) continue
-      out.set(c.parentId, [...(out.get(c.parentId) ?? []), c])
-    }
-    return out
-  }, [chats.data, waiting, openId])
-  const shown = useMemo(
-    () =>
-      (chats.data ?? []).filter((c) => {
-        if (c.parentId) return false
-        const sub = agents.get(c.id) ?? []
-        return c.id === openId || sub.some((a) => a.id === openId) || keep(c, filter, waiting.has(c.id)) || sub.some((a) => keep(a, filter, waiting.has(a.id)) && filter !== 'all' && filter !== 'noProject' && filter !== 'pinned' && filter !== 'scheduled')
-      }),
-    [chats.data, filter, waiting, openId, agents],
-  )
+  const { shown, agents } = useMemo(() => chatEntries(chats.data ?? [], filter, waiting, openId, q.trim() !== ''), [chats.data, filter, waiting, openId, q])
   const newCount = chats.data?.filter((c) => keep(c, 'new', waiting.has(c.id))).length ?? 0
   const groups = useMemo(() => groupChats(shown, prefs.group), [shown, prefs.group])
   const unreadCount = chats.data?.filter((c) => c.unread).length ?? 0
@@ -386,7 +401,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
                     <button className="chat-group-toggle" aria-expanded={!collapsed}>
                       {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                       <span className="grow">{label}</span>
-                      {collapsed && <Attention items={items} waiting={waiting} />}
+                      {collapsed && <Attention items={items.flatMap((c) => [c, ...(agents.get(c.id) ?? [])])} waiting={waiting} />}
                     </button>
                     {projectId && (
                       <Link

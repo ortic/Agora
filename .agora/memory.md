@@ -99,3 +99,6 @@
 - A real cloud environment can be tested inside this one (nested KVM; qemu-system-x86 is installed since 2026-12-26): own `AGORA_CLOUD_DIR`
   in /tmp, `AGORA_CLOUD_PORTS=` empty, `AGORA_CLOUD_GPU=none`, a stripped copy of the binary (it goes into the VM), feature `cloud` via
   `PUT /api/admin/desktop/features/cloud` (access all, approval auto); boots in about a minute. Kill its qemu afterwards.
+- Chat list filters and sub-agents (2026-12-26): the rules exist three times and must stay alike: `chatEntries` in web `Layout.tsx`,
+  `chat_list::entries` in ../agoradesktop, `chatEntries` in ../agoraandroid `ChatListScreen.kt`. Check: /tmp/pw/agentfilter.mjs <base>
+  (fakes /api/chats), /tmp/agents/run.sh + flow.sh (mock model, server 8794, throwaway pg on 55449).

@@ -1683,6 +1683,8 @@ async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
     out.error = out.error.map(|e| e.replace('\0', ""));
     let duration = started.elapsed().as_millis() as i32;
     let model_name = if out.model_name.is_empty() { job.model.model.clone() } else { out.model_name.clone() };
+    // before the message is done: who waits for that (an agent's report) marks the chat read after it
+    let _ = sqlx::query("UPDATE chats SET updated_at = now(), answered_at = now() WHERE id = $1").bind(job.chat_id).execute(&state.db).await;
     let res = sqlx::query(
         "UPDATE messages SET content = $2, parts = $3, raw = $4, status = $5, error = $6, input_tokens = $7, output_tokens = $8, cost_usd = $9,
                 duration_ms = $10, model_name = $11 WHERE id = $1",
@@ -1722,7 +1724,6 @@ async fn finish(job: &Job, hub: &Hub, mut out: Outcome, started: Instant) {
             tracing::error!(message = %job.assistant_msg, "storing the answer without its tool calls failed too: {e}");
         }
     }
-    let _ = sqlx::query("UPDATE chats SET updated_at = now(), answered_at = now() WHERE id = $1").bind(job.chat_id).execute(&state.db).await;
     // what the person queued meanwhile goes out now, not after the title below
     crate::queue::after_answer(state.clone(), job.user.clone(), job.client.clone(), job.chat_id);
     if let Ok(msg) = crate::routes::chats::load_message(state, job.assistant_msg).await {
