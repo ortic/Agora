@@ -302,9 +302,8 @@ pub async fn update(
 /// period ends (`chatRetentionDays`).
 pub async fn delete(State(state): State<AppState>, CurrentUser(user): CurrentUser, client: Client, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
     let chat = own_chat(&state, &user, id).await?;
-    // with the chats of its sub-agents (stopped first)
-    crate::agents::stop_children(&state, id).await;
-    sqlx::query("UPDATE chats SET deleted_at = now() WHERE (id = $1 OR parent_chat_id = $1) AND deleted_at IS NULL").bind(id).execute(&state.db).await?;
+    // with the chats of its sub-agents
+    crate::agents::delete_chat(&state, id).await?;
     audit::log(&state, Some(&user), Some(&client), "chat.deleted", Some(("chat", id.to_string())), json!({ "title": chat.title })).await;
     Ok(StatusCode::NO_CONTENT)
 }

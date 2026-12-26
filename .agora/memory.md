@@ -96,3 +96,6 @@
   on 55449. Agent tools are only offered when the answer has some other tool: turn on web search (engine searxng, any URL) to test without a cloud env.
 - CI's backend job uses the newest stable Rust: a local clippy that is a version behind misses new lints (2026-12-25:
   `items_after_test_module` failed only in CI). `rustup update stable` before trusting a local clippy run.
+- A real cloud environment can be tested inside this one (nested KVM; qemu-system-x86 is installed since 2026-12-26): own `AGORA_CLOUD_DIR`
+  in /tmp, `AGORA_CLOUD_PORTS=` empty, `AGORA_CLOUD_GPU=none`, a stripped copy of the binary (it goes into the VM), feature `cloud` via
+  `PUT /api/admin/desktop/features/cloud` (access all, approval auto); boots in about a minute. Kill its qemu afterwards.

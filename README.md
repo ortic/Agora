@@ -102,7 +102,8 @@ when they roll such a tool out.
   one gets a **chat of its own** (`start_agent`) that you can open, read along and write into, and that is stored, metered and audited
   like any chat. The answer waits for its report, or lets it work **in the background**: the report then comes with `wait_agents`, or
   the server sends it into the chat as a message when the agent is done (also with the browser closed). In a cloud environment an agent
-  can work in a **git worktree** of its own on a branch `agent/<id>`. Administrators set how many run at once per person, whether agents
+  can work in a **git worktree** of its own on a branch `agent/<id>`; deleting the
+  chat removes both once the work is committed and merged. Administrators set how many run at once per person, whether agents
   may start agents, and define **kinds of agents** (instructions, a model, only tools that read) under Administration → Settings
 - **Slash commands** for the app are defined by administrators (`/name` stands for a prompt); commands from people's own files can be turned off
 - Devices sign in through the browser (so single sign-on applies), are listed per person and can be signed out by them or by an administrator

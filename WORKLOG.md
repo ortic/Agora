@@ -1032,3 +1032,16 @@ Server side of the design "running and sharing local model servers" (app side: A
   back without waiting, so a limit of 1 can't deadlock an answer with its agent; for a moment there can be a few more than the limit.
 - Per server process; answers that wait are lost with a restart like those being written (marked interrupted). Requests through the
   OpenAI-compatible API aren't counted.
+
+## 2026-12-26: agents' worktrees go with their chats
+
+- Deleting a chat now covers the agents of its agents too (stopped and hidden; before, only the first level).
+- Deleting an agent's chat, or the chat above it, removes its git worktree and `agent/<id>` branch (`agents::remove_worktrees`,
+  script `REMOVE_WORKTREE` in `cloud/tools.rs`). Never forced: uncommitted, new or unmerged work (also commits on no branch, and
+  worktrees of its own agents inside) keeps both. Files git ignores go with the worktree. Kept ones, and those in an environment that
+  doesn't run, are looked at again every hour for 90 days; no environment is started for it.
+- "Merged" means contained in the commit the project's folder is on; squashed or cherry-picked work counts as unmerged and stays.
+- Agents started before this don't have their place stored (`agent.env`, `agent.root`): their worktrees aren't touched.
+- Verified: a test of the script in a scratch repository, and end to end in a real (nested) cloud environment with a mock model: merged,
+  idle, nested and still working agents removed; an unmerged commit and a new file kept; the unmerged one removed by the housekeeping
+  after it was merged and the server restarted.

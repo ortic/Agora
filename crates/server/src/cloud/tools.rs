@@ -47,6 +47,35 @@ pub struct Workspace {
     pub root: String,
 }
 
+/// Removes an agent's worktree and branch: `sh` with the folder, the worktree (relative to it) and
+/// the branch. Nothing is forced, and only what the folder's current commit contains goes: exit 3
+/// says why something was kept, exit 4 that there is no repository (any more).
+/// (The runner falls back to the home folder when the folder is gone, hence the `cd`.)
+const REMOVE_WORKTREE: &str = r#"
+cd -- "$1" 2>/dev/null || exit 4
+dir="$2"; branch="$3"
+head=$(git rev-parse --verify -q HEAD 2>/dev/null) || exit 4
+keep() { echo "$1" >&2; exit 3; }
+if git show-ref --verify -q "refs/heads/$branch"; then
+  git merge-base --is-ancestor "refs/heads/$branch" "$head" || keep "the branch has commits that aren't merged"
+fi
+if [ -e "$dir/.git" ]; then
+  # (the agent may have left the branch: commits only its HEAD has would be lost)
+  at=$(git -C "$dir" rev-parse --verify -q HEAD) || keep "the worktree has no commit"
+  git merge-base --is-ancestor "$at" "$head" || keep "the worktree has commits that aren't merged"
+  # git doesn't look into ignored folders, where the worktrees of the agent's own agents are
+  top=$(cd -- "$dir" && pwd -P) || keep "the worktree can't be read"
+  if git worktree list --porcelain | grep -qF "worktree $top/"; then keep "other worktrees are in it"; fi
+  git worktree remove "$dir" >&2 || exit 3
+elif [ -e "$dir" ]; then
+  keep "the folder isn't a git worktree"
+else
+  git worktree remove "$dir" >/dev/null 2>&1
+fi
+if git show-ref --verify -q "refs/heads/$branch"; then git branch -q -d "$branch" >&2 || exit 3; fi
+exit 0
+"#;
+
 /// How far the output of background jobs has been read, by `<vm>/<job>`.
 static OFFSETS: std::sync::LazyLock<DashMap<String, u64>> = std::sync::LazyLock::new(DashMap::new);
 
@@ -81,6 +110,17 @@ impl Workspace {
             return Err(if err.is_empty() { format!("git worktree add failed ({code})") } else { err });
         }
         Ok(rel)
+    }
+
+    /// Removes the worktree and the branch of an agent whose chat is deleted. `Ok(Some(why))`:
+    /// they were kept, since work in them would be lost.
+    pub async fn remove_worktree(&self, rel: &str, branch: &str) -> Result<Option<String>, String> {
+        let (_, err, code) = self.sh(REMOVE_WORKTREE, &[&self.root, rel, branch], None).await?;
+        match code {
+            0 | 4 => Ok(None),
+            3 => Ok(Some(err)),
+            _ => Err(if err.is_empty() { format!("removing the worktree failed ({code})") } else { err }),
+        }
     }
 
     /// Makes the folder (cloning `git_url` into it the first time) and reads what the model
@@ -794,6 +834,81 @@ fn media_type(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// In a scratch repository: only a clean, merged worktree goes, with its branch.
+    #[test]
+    fn remove_worktree() {
+        use std::process::Command;
+        let root = std::env::temp_dir().join(format!("agora-worktree-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.to_str().unwrap();
+        let sh = |script: &str| {
+            let git = "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com; set -e; ";
+            let out = Command::new("sh").arg("-c").arg(format!("{git}{script}")).current_dir(&root).output().unwrap();
+            assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let add = |name: &str| sh(&format!("git worktree add -q -b agent/{name} .worktrees/agent-{name}"));
+        let remove_in = |at: &str, name: &str| {
+            let (rel, branch) = (format!(".worktrees/agent-{name}"), format!("agent/{name}"));
+            let out = Command::new("sh").args(["-c", super::REMOVE_WORKTREE, "sh", at, &rel, &branch]).current_dir(&root).output().unwrap();
+            out.status.code().unwrap()
+        };
+        let remove = |name: &str| remove_in(dir, name);
+        let there = |name: &str| {
+            let branch = Command::new("git").args(["show-ref", "-q", &format!("refs/heads/agent/{name}")]).current_dir(&root).status().unwrap();
+            (root.join(format!(".worktrees/agent-{name}")).exists(), branch.success())
+        };
+        sh("git init -q; echo /.worktrees/ >> .git/info/exclude; echo a > a; git add a; git commit -qm a");
+
+        // nothing done, and done and merged
+        add("idle");
+        assert_eq!((remove("idle"), there("idle")), (0, (false, false)));
+        add("merged");
+        sh("cd .worktrees/agent-merged; echo b > b; git add b; git commit -qm b; cd ../..; git merge -q agent/merged");
+        assert_eq!((remove("merged"), there("merged")), (0, (false, false)));
+        // again: nothing left to do
+        assert_eq!(remove("merged"), 0);
+
+        // work that would be lost: an unmerged commit, a changed file, a new file, a commit on no branch
+        add("ahead");
+        sh("cd .worktrees/agent-ahead; echo c > c; git add c; git commit -qm c");
+        assert_eq!((remove("ahead"), there("ahead")), (3, (true, true)));
+        add("changed");
+        sh("echo x > .worktrees/agent-changed/a");
+        assert_eq!((remove("changed"), there("changed")), (3, (true, true)));
+        add("new");
+        sh("echo x > .worktrees/agent-new/x");
+        assert_eq!((remove("new"), there("new")), (3, (true, true)));
+        add("detached");
+        sh("cd .worktrees/agent-detached; git checkout -q --detach; echo d > d; git add d; git commit -qm d");
+        assert_eq!((remove("detached"), there("detached")), (3, (true, true)));
+
+        // merged later
+        sh("git merge -q -m m agent/ahead");
+        assert_eq!((remove("ahead"), there("ahead")), (0, (false, false)));
+
+        // the worktree was removed before (by git, or just its folder)
+        add("half");
+        sh("git worktree remove .worktrees/agent-half");
+        assert_eq!((remove("half"), there("half")), (0, (false, false)));
+        add("rm");
+        sh("rm -r .worktrees/agent-rm");
+        assert_eq!((remove("rm"), there("rm")), (0, (false, false)));
+
+        // an agent's own agent: its worktree is inside, in a folder git ignores
+        add("outer");
+        sh("cd .worktrees/agent-outer; git worktree add -q -b agent/inner .worktrees/agent-inner; echo x > .worktrees/agent-inner/x");
+        assert_eq!((remove("outer"), there("outer")), (3, (true, true)));
+        assert!(root.join(".worktrees/agent-outer/.worktrees/agent-inner/x").exists());
+        sh("rm .worktrees/agent-outer/.worktrees/agent-inner/x");
+        assert_eq!(remove_in(root.join(".worktrees/agent-outer").to_str().unwrap(), "inner"), 0);
+        assert_eq!((remove("outer"), there("outer")), (0, (false, false)));
+
+        // the folder is gone: nothing happens where the runner starts the script instead
+        add("safe");
+        assert_eq!((remove_in("/nonexistent/agora", "safe"), there("safe")), (4, (true, true)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn paths() {
         assert_eq!(super::rel(""), ".");

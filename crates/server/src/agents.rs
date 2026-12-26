@@ -333,6 +333,9 @@ async fn start(job: &Job, hub: &Hub, call: &ToolCall, cancel: &CancellationToken
         );
         agent["worktree"] = json!(rel);
         agent["branch"] = json!(format!("agent/{name}"));
+        // where to find it when the chat is deleted
+        agent["env"] = json!(target.env_id());
+        agent["root"] = json!(target.workspace.root);
     }
     let card = Card {
         id: new_id().to_string(),
@@ -584,11 +587,93 @@ async fn stop(job: &Job, call: &ToolCall) -> Result<String, String> {
     Ok("The agent was stopped. What it did so far is in its chat.".into())
 }
 
-/// Stops the agents of a chat that are working (the chat is deleted, or its answer was stopped).
+/// The chat `$1` with the chats of its agents, and of theirs (`family.id`).
+const FAMILY: &str = "WITH RECURSIVE family AS (SELECT id FROM chats WHERE id = $1 UNION SELECT c.id FROM chats c JOIN family f ON c.parent_chat_id = f.id)";
+
+/// Deletes a chat (hides it, until the retention period ends) with the chats of its agents, which
+/// are stopped first; their git worktrees go too, unless work in them would be lost.
+pub async fn delete_chat(state: &AppState, id: Uuid) -> Result<(), sqlx::Error> {
+    stop_children(state, id).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("{FAMILY} UPDATE chats SET deleted_at = now() WHERE id IN (SELECT id FROM family) AND deleted_at IS NULL")))
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    let state = state.clone();
+    tokio::spawn(async move {
+        // (stopped answers take a moment to end; what isn't done by then the housekeeping does)
+        for _ in 0..10 {
+            match remove_worktrees(&state, Some(id)).await {
+                Ok(0) => break,
+                Ok(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+                Err(e) => {
+                    tracing::warn!(chat = %id, "agents: the worktrees couldn't be removed: {e}");
+                    break;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// How long after a chat was deleted its agents' worktrees are looked at again.
+const WORKTREE_DAYS: i32 = 90;
+
+/// Removes the git worktrees and branches of agents whose chats are deleted (all, or those of one
+/// chat's family). What has uncommitted or unmerged work stays and is looked at again every
+/// hour, as is what is in an environment that doesn't run (none is started for this). Returns how
+/// many agents were still working.
+pub async fn remove_worktrees(state: &AppState, chat: Option<Uuid>) -> Result<usize, sqlx::Error> {
+    // an agent's agents first: their worktrees are inside its own
+    let list: Vec<(Uuid, Value, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{FAMILY} SELECT c.id, c.agent, EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.status = 'streaming')
+           FROM chats c
+          WHERE c.deleted_at > now() - make_interval(days => $2) AND ($1::uuid IS NULL OR c.id IN (SELECT id FROM family))
+            AND c.agent->>'worktree' IS NOT NULL AND c.agent->>'root' IS NOT NULL AND c.agent->>'worktreeRemoved' IS NULL
+          ORDER BY (c.agent->>'depth')::int DESC, c.created_at"
+    )))
+    .bind(chat)
+    .bind(WORKTREE_DAYS)
+    .fetch_all(&state.db)
+    .await?;
+    let mut working = 0;
+    for (id, agent, answering) in list {
+        if answering {
+            working += 1;
+            continue;
+        }
+        let (Some(rel), Some(branch), Some(root), Some(env)) =
+            (agent["worktree"].as_str(), agent["branch"].as_str(), agent["root"].as_str(), agent["env"].as_str().and_then(|e| e.parse::<Uuid>().ok()))
+        else {
+            continue;
+        };
+        // (an environment that was deleted took the worktree with it)
+        if crate::cloud::load(state, env).await?.is_some() {
+            let vm = crate::cloud::vm(state, env);
+            if !vm.is_ready() {
+                continue;
+            }
+            match (crate::cloud::tools::Workspace { vm, root: root.to_string() }).remove_worktree(rel, branch).await {
+                Ok(None) => {}
+                Ok(Some(why)) => {
+                    tracing::debug!(chat = %id, "agents: the worktree {rel} was kept: {why}");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(chat = %id, "agents: the worktree {rel} couldn't be removed: {e}");
+                    continue;
+                }
+            }
+        }
+        sqlx::query("UPDATE chats SET agent = agent || '{\"worktreeRemoved\": true}'::jsonb WHERE id = $1").bind(id).execute(&state.db).await?;
+    }
+    Ok(working)
+}
+
+/// Stops the agents of a chat that are working, and theirs (the chat is deleted, or its answer was stopped).
 pub async fn stop_children(state: &AppState, parent: Uuid) {
-    let answers: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.parent_chat_id = $1 AND c.deleted_at IS NULL AND m.status = 'streaming'",
-    )
+    let answers: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "{FAMILY} SELECT m.id FROM messages m JOIN family f ON f.id = m.chat_id WHERE m.chat_id <> $1 AND m.status = 'streaming'"
+    )))
     .bind(parent)
     .fetch_all(&state.db)
     .await

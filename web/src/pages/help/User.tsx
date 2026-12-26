@@ -25,6 +25,7 @@ export function Chatting({ me }: { me: Me }) {
           <li>A sub-agent with a chat of its own has <b>Open</b> on its card. In that chat you can read along, confirm what it asks to run, stop it, or write to it like in any chat. In the chat list it sits under the chat that started it, while you work there or it needs you.</li>
           <li>A sub-agent can run <b>in the background</b>: the answer ends without waiting for it. When it is done, the server sends its report into the chat as a message, and the model goes on from there, also with the browser closed.</li>
           <li>In a cloud environment, a sub-agent that changes code can get a <b>git worktree</b> of its own, on a branch named <code>agent/…</code>, so several can work on the same project without getting in each other's way. Its chat says which; the model (or you) merges the branch afterwards.</li>
+          <li>A sub-agent's chat stays until you delete it or the chat that started it. Its worktree and branch are then removed too, once everything in them is committed and merged and the environment runs; files git ignores (build output, a local <code>.env</code>) go with the worktree. Unfinished work stays.</li>
           <li>What sub-agents use counts towards your usage like everything else.</li>
         </ul>
       </Section>

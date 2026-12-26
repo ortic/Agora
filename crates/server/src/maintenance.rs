@@ -1,4 +1,4 @@
-//! Hourly housekeeping: retention purges and expired sign-in state.
+//! Hourly housekeeping: retention purges, expired sign-in state and the worktrees of deleted agents.
 
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ pub async fn run(state: &AppState) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&state.db).await?;
     sqlx::query("DELETE FROM auth_states WHERE expires_at < now()").execute(&state.db).await?;
     sqlx::query("DELETE FROM login_attempts WHERE window_start < now() - interval '1 day'").execute(&state.db).await?;
+    // (before the purge, which forgets where they are)
+    crate::agents::remove_worktrees(state, None).await?;
     if let Some(days) = s.chat_retention_days {
         let n =
             sqlx::query("DELETE FROM chats WHERE deleted_at < now() - make_interval(days => $1)").bind(days as i32).execute(&state.db).await?.rows_affected();
