@@ -1058,3 +1058,12 @@ Server side of the design "running and sharing local model servers" (app side: A
 - The Desktop and Android apps have the same rules and now load the list again by themselves (before, only after something was done in them).
 - Verified: agents stopped, waited for, in the foreground and in the background against a mock model; the web list's filters in Chromium with faked chats;
   unit tests of the rules in both apps. Not verified: the apps' own reloading of the list on a device.
+
+### Only what changed of a chat (same day; used by the Android app)
+
+- `GET /chats/{id}` answers with `syncedAt`; given back as `?since=`, only the messages that changed since (and those being written) are
+  sent, with `ids`, every message the chat has. Without `since` the whole chat comes as before (the web app).
+- Migration 0026: `messages.changed_at`, set by a trigger on every update. `syncedAt` lies a minute back, so that a change whose
+  transaction was still open isn't missed.
+- Verified: a 5.8 MB chat (120 messages) with nothing new is 618 bytes instead of 945 KB compressed; an edited, a new and a removed message
+  arrive in the Android app (emulator). Not covered by an automated test.

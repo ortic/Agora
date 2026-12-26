@@ -79,6 +79,17 @@ pub async fn load_messages(state: &AppState, chat: Uuid) -> ApiResult<Vec<Messag
         .await?)
 }
 
+/// The messages that changed since then (and those being written, which change all the time).
+async fn load_changed(state: &AppState, chat: Uuid, since: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<MessageRow>> {
+    Ok(sqlx::query_as::<_, MessageRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = $1 AND (changed_at >= $2 OR status = 'streaming') ORDER BY created_at, id"
+    )))
+    .bind(chat)
+    .bind(since)
+    .fetch_all(&state.db)
+    .await?)
+}
+
 pub async fn load_chat(state: &AppState, id: Uuid) -> ApiResult<ChatRow> {
     sqlx::query_as::<_, ChatRow>(sqlx::AssertSqlSafe(format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = $1")))
         .bind(id)
@@ -211,13 +222,29 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     Ok(Json(load_chat(&state, id).await?))
 }
 
-pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+pub struct GetQuery {
+    /// the `syncedAt` of the copy the app has: only the messages that changed since are sent
+    since: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>, Query(q): Query<GetQuery>) -> ApiResult<Json<Value>> {
     let chat = own_chat(&state, &user, id).await?;
     let project: Option<String> = match chat.project_id {
         Some(p) => sqlx::query_scalar("SELECT name FROM projects WHERE id = $1").bind(p).fetch_optional(&state.db).await?,
         None => None,
     };
-    let messages = load_messages(&state, id).await?;
+    // read before the messages, and a minute back: a change is seen only once its transaction is committed
+    let synced_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now() - interval '1 minute'").fetch_one(&state.db).await?;
+    let (messages, ids) = match q.since {
+        Some(since) => {
+            let changed = load_changed(&state, id, since).await?;
+            // every message there is, so that the app notices what it lacks and what is gone
+            let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = $1").bind(id).fetch_all(&state.db).await?;
+            (changed, Some(ids))
+        }
+        None => (load_messages(&state, id).await?, None),
+    };
     let live: Vec<Uuid> = messages.iter().filter(|m| m.status == "streaming" && state.live.contains_key(&m.id)).map(|m| m.id).collect();
     let queue = crate::queue::view(&state, id).await?;
     let parent: Option<String> = match chat.parent_chat_id {
@@ -225,7 +252,11 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
         None => None,
     };
     let parent = parent.map(|title| json!({ "id": chat.parent_chat_id, "title": title }));
-    Ok(Json(json!({ "chat": chat, "project": project, "messages": messages, "live": live, "queue": queue, "parent": parent })))
+    let mut out = json!({ "chat": chat, "project": project, "messages": messages, "live": live, "queue": queue, "parent": parent, "syncedAt": synced_at });
+    if let Some(ids) = ids {
+        out["ids"] = json!(ids);
+    }
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
