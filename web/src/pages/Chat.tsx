@@ -2226,6 +2226,7 @@ function PartView({ p, live, commands }: { p: Part; live: boolean; commands?: Ma
           <span>{agentType ? `Sub-agent (${agentType})` : 'Sub-agent'}</span>
           <span className="q" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{p.description}</span>
           <span className="grow" />
+          {p.model && <span className="faint" title="The model it runs on, and its effort">{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>}
           {p.steps > 0 && <span className="faint">{plural(p.steps, 'step')}</span>}
           {p.status === 'background' && <span className="faint" title="It goes on after this answer and reports back into the chat when it is done">Runs in the background</span>}
           {p.chat && (

@@ -54,12 +54,14 @@ pub struct Agents {
     pub max_running: u32,
     /// How many levels of agents may start agents (0: none have a chat of their own).
     pub max_depth: u32,
+    /// May the model that starts a sub-agent choose its model (of those the person may use) and effort?
+    pub choose_model: bool,
     pub types: Vec<AgentType>,
 }
 
 impl Default for Agents {
     fn default() -> Self {
-        Agents { enabled: true, max_tool_calls: 30, max_running: 4, max_depth: 1, types: vec![] }
+        Agents { enabled: true, max_tool_calls: 30, max_running: 4, max_depth: 1, choose_model: true, types: vec![] }
     }
 }
 
@@ -72,7 +74,7 @@ pub struct AgentType {
     pub description: String,
     /// its instructions
     pub prompt: String,
-    /// the model of its chat (`None`: the model that starts it); a sub-agent inside an answer keeps that answer's model
+    /// the model of its chat (`None`: the model that starts it); a sub-agent inside an answer keeps that answer's model unless the call names one
     pub model_id: Option<Uuid>,
     /// only tools that read
     pub read_only: bool,

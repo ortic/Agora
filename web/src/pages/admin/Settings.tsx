@@ -58,10 +58,12 @@ interface AgentSettings {
   maxToolCalls: number
   maxRunning: number
   maxDepth: number
+  /** the model that starts a sub-agent chooses its model and effort */
+  chooseModel: boolean
   types: AgentType[]
 }
 
-const NO_AGENTS: AgentSettings = { enabled: true, maxToolCalls: 30, maxRunning: 4, maxDepth: 1, types: [] }
+const NO_AGENTS: AgentSettings = { enabled: true, maxToolCalls: 30, maxRunning: 4, maxDepth: 1, chooseModel: true, types: [] }
 
 interface ProviderRow {
   id: string
@@ -266,10 +268,21 @@ export function SettingsAdmin() {
               <option value={3}>3 levels</option>
             </select>
           </label>
+          <label className="field">
+            <span>Model and effort</span>
+            <select className="input" value={ag.chooseModel ? 'on' : 'off'} onChange={(e) => setAg({ chooseModel: e.target.value === 'on' })}>
+              <option value="on">The model that starts a sub-agent may choose them for the task</option>
+              <option value="off">The chat's, or those of the kind of sub-agent</option>
+            </select>
+            <div className="hint">
+              It chooses among the models the person may use, by their prices and descriptions: a cheaper one for searching, say. The task then goes to that
+              model's provider, also when the chat runs on a local model.
+            </div>
+          </label>
           <div className="field">
             <span>Kinds of sub-agents</span>
             <div className="hint" style={{ marginBottom: 8 }}>
-              Without any, a sub-agent is the chat's model with the chat's tools. A kind gives it instructions of its own, another model (a cheaper one for
+              Without any, a sub-agent has the chat's tools and, unless another was chosen for the task, its model. A kind gives it instructions of its own, another model (a cheaper one for
               searching, say) or only the tools that read. The model chooses a kind by its name and description.
             </div>
             {ag.types.map((t, i) => (

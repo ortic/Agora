@@ -1067,3 +1067,19 @@ Server side of the design "running and sharing local model servers" (app side: A
   transaction was still open isn't missed.
 - Verified: a 5.8 MB chat (120 messages) with nothing new is 618 bytes instead of 945 KB compressed; an edited, a new and a removed message
   arrive in the Android app (emulator). Not covered by an automated test.
+
+## 2026-12-27: a sub-agent's model and effort chosen for its task
+
+- `start_agent` and `task` take `model` and `effort` (`agents::choice_properties`): the models with tools the person may use, with price,
+  description and whether they take effort (at most 30, the answer's own always among them; `task` without Claude Code models). The model
+  is told to take a cheaper one for simple work and a dearer one only when asked or clearly needed.
+- Order: what the call names, then the model of the kind of agent, then the answer's own. Without `effort` an agent inherits the answer's
+  level, unless the call names another model: then that model's default. Models that take no effort level get none (`ModelRow::takes_effort`).
+- `task` with another model (`chat::with_model`) runs with that model's endpoint, instructions, parameters and prices, and without the tools
+  of MCP servers that aren't offered to it.
+- `settings.agents.chooseModel` (Administration → Settings → Sub-agents, on by default) turns it off. Cards name the model and effort.
+- Verified against a mock of both APIs: default, cheaper model with and without effort, an OpenAI-compatible model from a Claude one and
+  the other way round, an unknown name, the switch off, an MCP server limited to one model; usage recorded under the model that ran; the
+  card and the settings page in Chromium. Unit tests of the list and the parameters. fmt, clippy, tests.
+- Not verified: how well real models choose; agents under a Claude Code model (its own sub-agents inside an answer are unchanged).
+  `message_agent` can't change the model or effort. The Android and Desktop apps don't show them on their cards.

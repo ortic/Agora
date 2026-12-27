@@ -102,3 +102,5 @@
 - Chat list filters and sub-agents (2026-12-26): the rules exist three times and must stay alike: `chatEntries` in web `Layout.tsx`,
   `chat_list::entries` in ../agoradesktop, `chatEntries` in ../agoraandroid `ChatListScreen.kt`. Check: /tmp/pw/agentfilter.mjs <base>
   (fakes /api/chats), /tmp/agents/run.sh + flow.sh (mock model, server 8794, throwaway pg on 55449).
+- Sub-agent model/effort check (2026-12-27): /tmp/am (llm.py mocks the Anthropic, OpenAI and MCP protocols on 18840: a message `CALL {"tool":…,"input":…}`
+  makes the mock call that tool; srv.sh, flow.sh), server 8795, throwaway pg on 55451. The tool-calling answer sends a full request log to req.log.

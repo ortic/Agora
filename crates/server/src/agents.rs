@@ -17,8 +17,9 @@ use uuid::Uuid;
 
 use crate::app::{AppState, new_id};
 use crate::auth::{Client, User};
+use crate::catalog::ModelRow;
 use crate::chat::{Hub, Job};
-use crate::llm::{ToolCall, ToolDef};
+use crate::llm::{Kind, ToolCall, ToolDef};
 use crate::routes::chats::{self, CHAT_COLUMNS, ChatRow, MessageRow};
 use crate::settings::Settings;
 
@@ -121,7 +122,111 @@ pub fn type_property(settings: &Settings) -> Option<Value> {
     }))
 }
 
-pub fn tool_defs(job: &Job) -> Vec<ToolDef> {
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// Models listed for a sub-agent at most (the first in the administrators' order).
+const MAX_MODELS: usize = 30;
+
+/// The models a sub-agent of this answer may be given, by the name the model calls them:
+/// those with tools the person may use. `inside`: for `task`, which Claude Code can't answer.
+/// None when the administrators don't let models choose.
+pub async fn choices(job: &Job, inside: bool) -> Vec<(String, ModelRow)> {
+    if !job.settings.agents.choose_model {
+        return vec![];
+    }
+    let all = crate::catalog::chat_models(&job.state, &job.user).await.unwrap_or_default();
+    named(all, job.model.id, inside)
+}
+
+fn named(all: Vec<ModelRow>, current: Uuid, inside: bool) -> Vec<(String, ModelRow)> {
+    let mut list: Vec<ModelRow> = all.into_iter().filter(|m| m.cap("tools") && !(inside && m.kind() == Kind::ClaudeCode)).collect();
+    // (the answer's own model stays, wherever it is in the order)
+    if let Some(i) = list.iter().position(|m| m.id == current).filter(|i| *i >= MAX_MODELS) {
+        list.swap(i, MAX_MODELS - 1);
+    }
+    list.truncate(MAX_MODELS);
+    let mut out: Vec<(String, ModelRow)> = Vec::new();
+    for m in &list {
+        let mut name = m.display_name.trim().to_string();
+        if list.iter().filter(|o| o.display_name.trim() == name).count() > 1 {
+            name = format!("{name} ({}, {})", m.provider_name, m.model);
+        }
+        out.push((name, m.clone()));
+    }
+    out
+}
+
+fn about(name: &str, m: &ModelRow, current: Uuid) -> String {
+    let mut facts = Vec::new();
+    if m.id == current {
+        facts.push("yours".to_string());
+    }
+    if m.input_price > 0.0 || m.output_price > 0.0 {
+        facts.push(format!("${} in / ${} out per million tokens", m.input_price, m.output_price));
+    } else {
+        facts.push("no price set".into());
+    }
+    if m.takes_effort() {
+        facts.push("takes effort".into());
+    }
+    let mut s = format!("\"{name}\" ({})", facts.join(", "));
+    if let Some(d) = m.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        s.push_str(&format!(": {}", d.chars().take(200).collect::<String>()));
+    }
+    s
+}
+
+/// Adds the `model` and `effort` parameters to a tool that starts a sub-agent.
+pub fn choice_properties(props: &mut Value, choices: &[(String, ModelRow)], current: Uuid) {
+    if choices.len() > 1 {
+        let list: Vec<String> = choices.iter().map(|(n, m)| about(n, m, current)).collect();
+        props["model"] = json!({
+            "type": "string",
+            "enum": choices.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            "description": format!(
+                "The model that does the task; without it, the type's or else your own. Choose what is good enough for the task: a cheaper model \
+                 for searching, reading, summarizing and mechanical changes, a strong one for hard reasoning, design and review. One that costs \
+                 more than yours only when the user asks for it or the task clearly needs it. {}",
+                list.join("; ")
+            ),
+        });
+    }
+    if choices.iter().any(|(_, m)| m.takes_effort()) {
+        props["effort"] = json!({
+            "type": "string",
+            "enum": EFFORTS,
+            "description": "How hard it thinks, for models that take effort: low for simple lookups and mechanical work, medium for ordinary tasks, \
+                high and above for hard ones. Without it: your own level, or the default of the model you chose.",
+        });
+    }
+}
+
+/// The model and effort a call names, if any.
+pub async fn chosen(job: &Job, input: &Value, inside: bool) -> Result<(Option<ModelRow>, Option<String>), String> {
+    if !job.settings.agents.choose_model {
+        return Ok((None, None));
+    }
+    let given = |k: &str| input[k].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let effort = match given("effort").map(str::to_lowercase) {
+        Some(e) if !EFFORTS.contains(&e.as_str()) => return Err(format!("There is no effort \"{e}\" (levels: {}).", EFFORTS.join(", "))),
+        e => e,
+    };
+    let model = match given("model") {
+        None => None,
+        Some(name) => {
+            let list = choices(job, inside).await;
+            match list.iter().find(|(n, m)| n.eq_ignore_ascii_case(name) || m.model == name) {
+                Some((_, m)) => Some(m.clone()),
+                None => {
+                    let names: Vec<&str> = list.iter().map(|(n, _)| n.as_str()).collect();
+                    return Err(format!("There is no model \"{name}\" for a sub-agent (models: {}).", names.join(", ")));
+                }
+            }
+        }
+    };
+    Ok((model, effort))
+}
+
+pub fn tool_defs(job: &Job, choices: &[(String, ModelRow)]) -> Vec<ToolDef> {
     let cloud = job.desktop.as_ref().is_some_and(|d| d.cloud.is_some());
     let mut props = json!({
         "description": { "type": "string", "description": "Three to six words naming the task (the title of the agent's chat)" },
@@ -131,6 +236,7 @@ pub fn tool_defs(job: &Job) -> Vec<ToolDef> {
     if let Some(t) = type_property(&job.settings) {
         props["type"] = t;
     }
+    choice_properties(&mut props, choices, job.model.id);
     if cloud {
         props["worktree"] = json!({ "type": "boolean", "description":
             "true: the agent works in a git worktree of the project of its own, on a new branch agent/<id> made from the current commit \
@@ -191,6 +297,9 @@ struct Card {
     description: String,
     prompt: String,
     kind: Option<String>,
+    /// the names of its model and effort
+    model: Option<String>,
+    effort: Option<String>,
     background: bool,
 }
 
@@ -198,6 +307,7 @@ impl Card {
     fn part(&self, status: &str, steps: usize, output: &str, error: Option<&str>) -> Value {
         json!({ "type": "part", "part": {
             "type": "agent", "id": self.id, "chat": self.chat, "description": self.description, "prompt": self.prompt, "agentType": self.kind,
+            "model": self.model, "effort": self.effort,
             "background": self.background, "status": status, "steps": steps, "output": crate::desktop::shown(output), "error": error } })
     }
 
@@ -208,6 +318,8 @@ impl Card {
             description: title.to_string(),
             prompt: String::new(),
             kind: agent["type"].as_str().map(String::from),
+            model: agent["model"].as_str().map(String::from),
+            effort: agent["effort"].as_str().map(String::from),
             background: agent["background"].as_bool().unwrap_or(false),
         }
     }
@@ -307,16 +419,22 @@ async fn start(job: &Job, hub: &Hub, call: &ToolCall, cancel: &CancellationToken
             "{running} agents of the user are working already (the limit is {limit}): wait for one to finish (wait_agents) before starting another."
         ));
     }
-    // the type's model, when the person may use it; else the one that starts the agent
-    let model = match kind.and_then(|k| k.model_id) {
-        Some(id) => crate::catalog::for_user(state, &job.user, id).await.map(|m| m.id).unwrap_or(job.model.id),
-        None => job.model.id,
+    // the model the call names; else the type's, when the person may use it; else the one that starts the agent
+    let (named, effort) = chosen(job, &call.input, false).await?;
+    // (a level chosen for this answer's model isn't meant for another one the call names)
+    let effort = effort.or_else(|| job.effort.clone().filter(|_| named.as_ref().is_none_or(|m| m.id == job.model.id)));
+    let model = match (named, kind.and_then(|k| k.model_id)) {
+        (Some(m), _) => m,
+        (None, Some(id)) => crate::catalog::for_user(state, &job.user, id).await.unwrap_or_else(|_| job.model.clone()),
+        (None, None) => job.model.clone(),
     };
+    let effort = effort.filter(|_| model.takes_effort());
+    let shown_effort = effort.clone().or_else(|| model.param_str("effort").filter(|_| model.takes_effort()));
     let id = new_id();
     let cloud = job.desktop.as_ref().and_then(|d| d.cloud.clone());
     let mut agent = json!({
         "description": description, "type": kind.map(|k| k.name.trim()), "background": background, "reported": false,
-        "depth": depth + 1, "parentMessage": job.assistant_msg,
+        "depth": depth + 1, "parentMessage": job.assistant_msg, "model": model.display_name, "effort": shown_effort,
     });
     let mut where_note = String::new();
     if call.input["worktree"].as_bool().unwrap_or(false) {
@@ -343,6 +461,8 @@ async fn start(job: &Job, hub: &Hub, call: &ToolCall, cancel: &CancellationToken
         description: description.clone(),
         prompt: prompt.chars().take(4000).collect(),
         kind: kind.map(|k| k.name.trim().to_string()),
+        model: Some(model.display_name.clone()),
+        effort: shown_effort,
         background,
     };
     agent["part"] = json!(card.id);
@@ -350,14 +470,14 @@ async fn start(job: &Job, hub: &Hub, call: &ToolCall, cancel: &CancellationToken
     if let Some(c) = &cloud {
         settings["cloudEnv"] = json!(c.env_id().to_string());
     }
-    if let Some(e) = &job.effort {
+    if let Some(e) = &effort {
         settings["effort"] = json!(e);
     }
     sqlx::query("INSERT INTO chats (id, user_id, title, model_id, settings, project_id, parent_chat_id, agent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
         .bind(id)
         .bind(job.user.id)
         .bind(&description)
-        .bind(model)
+        .bind(model.id)
         .bind(settings)
         .bind(job.project.as_ref().map(|p| p.id))
         .bind(job.chat_id)
@@ -371,7 +491,7 @@ async fn start(job: &Job, hub: &Hub, call: &ToolCall, cancel: &CancellationToken
         Some(&job.client),
         "agent.started",
         Some(("chat", id.to_string())),
-        json!({ "parentChat": job.chat_id, "description": description, "type": agent["type"], "background": background, "worktree": agent["worktree"] }),
+        json!({ "parentChat": job.chat_id, "description": description, "type": agent["type"], "model": model.model, "effort": effort, "background": background, "worktree": agent["worktree"] }),
     )
     .await;
     let chat = chats::load_chat(state, id).await.map_err(|e| e.to_string())?;
@@ -767,4 +887,75 @@ async fn deliver(state: &AppState, parent: Uuid) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(n: u128, name: &str, kind: &str, price: f64) -> ModelRow {
+        ModelRow {
+            id: Uuid::from_u128(n),
+            provider_id: Uuid::nil(),
+            model: format!("m{n}"),
+            display_name: name.into(),
+            description: None,
+            enabled: true,
+            input_price: price,
+            output_price: price * 5.0,
+            cache_read_price: 0.0,
+            cache_write_price: 0.0,
+            search_price: 0.0,
+            context_window: None,
+            max_output_tokens: None,
+            capabilities: json!({ "reasoning": kind != "openai" }),
+            params: json!({}),
+            access: "all".into(),
+            position: 0,
+            provider_kind: kind.into(),
+            provider_name: "P".into(),
+            provider_enabled: true,
+            shared: false,
+            provider_online: true,
+            withdrawn: false,
+        }
+    }
+
+    #[test]
+    fn models_to_choose_from() {
+        let mut no_tools = model(9, "Plain", "openai", 0.0);
+        no_tools.capabilities = json!({ "tools": false });
+        let all = vec![
+            model(1, "Big", "anthropic", 4.0),
+            model(2, "Twin", "openai", 0.0),
+            model(3, "Twin", "openai", 0.0),
+            model(4, "Code", "claude_code", 0.0),
+            no_tools,
+        ];
+        let names = |inside| named(all.clone(), Uuid::from_u128(1), inside).into_iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(names(false), ["Big", "Twin (P, m2)", "Twin (P, m3)", "Code"]);
+        assert_eq!(names(true), ["Big", "Twin (P, m2)", "Twin (P, m3)"]);
+        // the answer's own model is among them however long the list is
+        let many: Vec<_> = (1..=50).map(|n| model(n, &format!("M{n}"), "openai", 0.0)).collect();
+        let list = named(many, Uuid::from_u128(45), false);
+        assert_eq!(list.len(), MAX_MODELS);
+        assert!(list.iter().any(|c| c.0 == "M45"));
+    }
+
+    #[test]
+    fn parameters_follow_the_models() {
+        let props = |all: Vec<ModelRow>| {
+            let mut p = json!({});
+            choice_properties(&mut p, &named(all, Uuid::from_u128(1), false), Uuid::from_u128(1));
+            p
+        };
+        let p = props(vec![model(1, "Big", "anthropic", 4.0), model(2, "Small", "openai", 0.1)]);
+        assert_eq!(p["model"]["enum"], json!(["Big", "Small"]));
+        assert!(p["model"]["description"].as_str().unwrap().contains("\"Big\" (yours, $4 in / $20 out per million tokens, takes effort)"));
+        assert_eq!(p["effort"]["enum"], json!(EFFORTS));
+        // one model: nothing to choose but its effort; none that takes effort: not even that
+        assert!(props(vec![model(1, "Big", "anthropic", 4.0)]).get("model").is_none());
+        assert_eq!(props(vec![model(1, "Local", "openai", 0.0)]), json!({}));
+        assert_eq!(props(vec![]), json!({}));
+    }
 }

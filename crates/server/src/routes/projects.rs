@@ -563,7 +563,7 @@ pub async fn file(State(state): State<AppState>, CurrentUser(user): CurrentUser,
 }
 
 /// What a project adds to the answers of its chats.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Context {
     pub id: Uuid,
     pub name: String,

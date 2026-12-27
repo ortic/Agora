@@ -157,6 +157,7 @@ pub fn sse_stream(
 }
 
 /// Everything one answer needs.
+#[derive(Clone)]
 pub struct Job {
     pub state: AppState,
     pub user: User,
@@ -356,7 +357,7 @@ fn subagent_calls(job: &Job) -> usize {
 
 /// Adds what an answer may use of sub-agents to its tools: `task`, and the agents with a chat
 /// of their own. An agent that only reads keeps only the tools that read.
-fn agent_tools(job: &Job, tools: &mut Vec<ToolDef>, sources: &[crate::connectors::Linked], mcp: &[crate::mcp::McpTool], task: bool) {
+async fn agent_tools(job: &Job, tools: &mut Vec<ToolDef>, sources: &[crate::connectors::Linked], mcp: &[crate::mcp::McpTool], task: bool) {
     if job.agent.as_ref().is_some_and(|a| a.read_only) {
         tools.retain(|t| reads_only(job, sources, mcp, &t.name));
     }
@@ -365,21 +366,22 @@ fn agent_tools(job: &Job, tools: &mut Vec<ToolDef>, sources: &[crate::connectors
     }
     tools.retain(|t| t.name != TASK && !crate::agents::is_tool(&t.name));
     if task {
-        tools.push(task_tool(&job.settings));
+        tools.push(task_tool(job, &crate::agents::choices(job, true).await));
     }
     if crate::agents::may_start(job) {
-        tools.extend(crate::agents::tool_defs(job));
+        tools.extend(crate::agents::tool_defs(job, &crate::agents::choices(job, false).await));
     }
 }
 
-fn task_tool(settings: &Settings) -> ToolDef {
+fn task_tool(job: &Job, choices: &[(String, ModelRow)]) -> ToolDef {
     let mut properties = json!({
         "description": { "type": "string", "description": "Three to six words naming the task" },
         "prompt": { "type": "string", "description": "The task, with everything the sub-agent needs to know" }
     });
-    if let Some(t) = crate::agents::type_property(settings) {
+    if let Some(t) = crate::agents::type_property(&job.settings) {
         properties["type"] = t;
     }
+    crate::agents::choice_properties(&mut properties, choices, job.model.id);
     ToolDef {
         name: TASK.into(),
         description: "Hand a self-contained piece of work to a sub-agent that starts with an empty context: a broad search through the code, a \
@@ -397,6 +399,7 @@ fn task_tool(settings: &Settings) -> ToolDef {
 }
 
 /// What the tool calls of one answer share.
+#[derive(Clone, Copy)]
 struct Tooling<'a> {
     http: &'a reqwest::Client,
     ep: &'a llm::Endpoint,
@@ -732,7 +735,7 @@ async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         let local: Vec<_> = d.tools.iter().filter(|t| !tools.iter().any(|x| x.name == t.def.name)).map(|t| t.def.clone()).collect();
         tools.extend(local);
     }
-    agent_tools(&job, &mut tools, &sources, &mcp, true);
+    agent_tools(&job, &mut tools, &sources, &mcp, true).await;
     let agent_calls = subagent_calls(&job);
     let max_calls = limits(&job, !mcp.is_empty()).calls;
     let search_key = ws.api_key_enc.as_deref().and_then(base64_decode).and_then(|k| state.secrets.decrypt(&k).ok());
@@ -1072,7 +1075,42 @@ fn reads_only(job: &Job, sources: &[crate::connectors::Linked], mcp: &[crate::mc
     })
 }
 
-/// A sub-agent: the same model with the same tools and an empty context works on
+/// What a sub-agent inside an answer needs to run with another model than the answer's.
+struct Other {
+    job: Job,
+    ep: llm::Endpoint,
+    req: llm::Request,
+    mcp: Vec<crate::mcp::McpTool>,
+}
+
+async fn with_model(job: &Job, t: &Tooling<'_>, model: ModelRow) -> Result<Other, String> {
+    let ep = crate::catalog::endpoint(&job.state, model.provider_id).await.map_err(|e| format!("the model's provider isn't usable: {e}"))?;
+    let job = Job { model, effort: None, ..job.clone() };
+    let model = &job.model;
+    // MCP servers may be limited to some models
+    let servers = if t.mcp.is_empty() { vec![] } else { crate::mcp::granted(&job.state, job.user.id).await.map_err(|e| e.to_string())? };
+    let (mcp, refused): (Vec<_>, Vec<_>) = t.mcp.iter().cloned().partition(|m| servers.iter().any(|d| d.id == m.server && d.for_model(model.id)));
+    let mut req = t.agent.clone();
+    req.tools.retain(|d| !refused.iter().any(|m| m.def.name == d.name));
+    // (only Claude searches by itself)
+    req.native_search = req.native_search.filter(|_| model.kind() == Kind::Anthropic);
+    let web = req.native_search.is_some() || req.tools.iter().any(|d| d.name == WEB_SEARCH);
+    req.system = Some(format!(
+        "{}{}{}\n\n{AGENT_NOTE}",
+        system_prompt(&job, web, t.sources, &mcp),
+        t.mail.map(|m| m.note()).unwrap_or_default(),
+        generate::note(t.generators)
+    ));
+    req.model = model.model.clone();
+    req.effort = model.param_str("effort");
+    req.temperature = model.params["temperature"].as_f64();
+    req.max_tokens = model.max_output_tokens.map(|n| n.max(256) as u32);
+    req.thinking = model.kind() == Kind::Anthropic && model.cap("reasoning");
+    req.extra_body = model.params.get("extraBody").cloned().filter(|v| v.is_object());
+    Ok(Other { ep, req, mcp, job })
+}
+
+/// A sub-agent: the same model (or the one the call names) with the same tools and an empty context works on
 /// `call.input.prompt`; only its final message goes back. Its tool calls show in the chat
 /// under it and are recorded like any other.
 fn run_agent<'a>(job: &'a Job, hub: &'a Hub, call: &'a ToolCall, t: &'a Tooling<'a>) -> futures::future::BoxFuture<'a, (String, bool)> {
@@ -1082,16 +1120,39 @@ fn run_agent<'a>(job: &'a Job, hub: &'a Hub, call: &'a ToolCall, t: &'a Tooling<
         if prompt.is_empty() {
             return ("The prompt is empty.".to_string(), true);
         }
+        // another model: everything below runs as if the answer were that model's
+        let (named, effort) = match crate::agents::chosen(job, &call.input, true).await {
+            Ok(c) => c,
+            Err(e) => return (e, true),
+        };
+        let other = match named.filter(|m| m.id != job.model.id) {
+            None => None,
+            Some(m) => match with_model(job, t, m).await {
+                Ok(o) => Some(o),
+                Err(e) => return (format!("The sub-agent couldn't be started: {e}"), true),
+            },
+        };
+        let tooling = match &other {
+            Some(o) => Tooling { ep: &o.ep, agent: &o.req, mcp: &o.mcp, ..*t },
+            None => *t,
+        };
+        let t = &tooling;
+        let job = other.as_ref().map_or(job, |o| &o.job);
+        let mut req = t.agent.clone();
+        if let Some(e) = effort.filter(|_| job.model.takes_effort()) {
+            req.effort = Some(e);
+        }
+        let shown_effort = req.effort.clone().filter(|_| job.model.takes_effort());
         let id = new_id().to_string();
         let shown: String = prompt.chars().take(4000).collect();
         let part = |status: &str, steps: usize, output: &str, error: Option<&str>| {
             json!({ "type": "part", "part": {
                 "type": "agent", "id": id, "description": description, "prompt": shown, "status": status, "steps": steps,
+                "model": job.model.display_name, "effort": shown_effort,
                 "output": crate::desktop::shown(output), "error": error } })
         };
         hub.publish(part("running", 0, "", None));
         let kind = job.model.kind();
-        let mut req = t.agent.clone();
         // a type of the administrators': its instructions, and only tools that read when it says so
         let of_type = call.input["type"].as_str().and_then(|k| job.settings.agents.find(k));
         let read_only = of_type.is_some_and(|k| k.read_only);

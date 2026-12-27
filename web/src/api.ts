@@ -297,7 +297,7 @@ export type Part =
   | { type: 'knowledge'; id: string; source: string; query: string; status: 'running' | 'done' | 'error' | 'stopped'; results?: SearchHit[]; error?: string | null }
   | ToolPart
   | { type: 'attachment'; id: string; name: string; mediaType: string; size: number }
-  | { type: 'agent'; id: string; description: string; prompt: string; status: 'running' | 'background' | 'done' | 'error' | 'stopped'; steps: number; output?: string; error?: string | null; /** the agent's own chat (none: it ran inside the answer) */ chat?: string | null; background?: boolean; /** the agent type's name */ agentType?: string | null }
+  | { type: 'agent'; id: string; description: string; prompt: string; status: 'running' | 'background' | 'done' | 'error' | 'stopped'; steps: number; output?: string; error?: string | null; /** the agent's own chat (none: it ran inside the answer) */ chat?: string | null; background?: boolean; /** the agent type's name */ agentType?: string | null; /** the name of the model it runs on, and its effort */ model?: string | null; effort?: string | null }
   | { type: 'compaction'; id: string; status: 'running' | 'done' | 'error' | 'stopped'; error?: string | null }
   | CloudPart
 

@@ -68,6 +68,11 @@ impl ModelRow {
         })
     }
 
+    /// Whether an effort level (`low` … `max`) chosen in Agora is passed on: other models may refuse it.
+    pub fn takes_effort(&self) -> bool {
+        matches!(self.kind(), Kind::Anthropic | Kind::ClaudeCode) && self.cap("reasoning")
+    }
+
     /// What a model makes instead of answering in chats: `image`, `audio` or `video` (`capabilities.generates`).
     /// Such models are offered to chat models as tools, never as a chat model themselves.
     pub fn generates(&self) -> Option<&str> {

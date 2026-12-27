@@ -104,7 +104,8 @@ when they roll such a tool out.
   the server sends it into the chat as a message when the agent is done (also with the browser closed). In a cloud environment an agent
   can work in a **git worktree** of its own on a branch `agent/<id>`; deleting the
   chat removes both once the work is committed and merged. Administrators set how many run at once per person, whether agents
-  may start agents, and define **kinds of agents** (instructions, a model, only tools that read) under Administration → Settings
+  may start agents, whether the model that starts one may choose its **model and effort** (a cheaper one for searching, say; among the
+  models the person may use), and define **kinds of agents** (instructions, a model, only tools that read) under Administration → Settings
 - **Slash commands** for the app are defined by administrators (`/name` stands for a prompt); commands from people's own files can be turned off
 - Devices sign in through the browser (so single sign-on applies), are listed per person and can be signed out by them or by an administrator
 - **Every tool call is recorded**: who, which computer, which tool with which input, how it ended; in the audit log too

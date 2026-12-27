@@ -311,7 +311,7 @@ pub(super) async fn run(job: Job, hub: Arc<Hub>, cancel: CancellationToken) {
         tools.extend(local);
     }
     // agents with a chat of their own (inside the answer Claude Code has its own sub-agents)
-    super::agent_tools(&job, &mut tools, &sources, &mcp, false);
+    super::agent_tools(&job, &mut tools, &sources, &mcp, false).await;
     let limits = super::limits(&job, !mcp.is_empty());
     let subagents = super::subagents(&job);
     let tool_secs = desktop.map_or(600, |d| d.policy.general.tool_timeout_secs.clamp(10, 86_400));
