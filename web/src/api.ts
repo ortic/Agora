@@ -105,6 +105,10 @@ export interface ChatData {
   live: string[]
   /** messages typed while an answer is written: the server sends them when it ends */
   queue?: QueueInfo
+  /** given back as `?since=`: only the messages that changed since then are sent … */
+  syncedAt?: string
+  /** … with every message the chat has (only in an answer to `?since=`) */
+  ids?: string[]
 }
 
 /** A message waiting in a chat's queue (its files without their content). */

@@ -240,7 +240,7 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
         Some(since) => {
             let changed = load_changed(&state, id, since).await?;
             // every message there is, so that the app notices what it lacks and what is gone
-            let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = $1").bind(id).fetch_all(&state.db).await?;
+            let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = $1 ORDER BY created_at, id").bind(id).fetch_all(&state.db).await?;
             (changed, Some(ids))
         }
         None => (load_messages(&state, id).await?, None),

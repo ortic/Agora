@@ -37,7 +37,7 @@ import {
   Image as ImageIcon,
   FileDiff,
 } from 'lucide-react'
-import { cachedChat, cachedChatNow, keepChat } from '../chatCache'
+import { cachedChat, cachedChatNow, fetchChat, keepChat, openChat } from '../chatCache'
 import { api, ApiError, num, plural, streamEvents, usd, type Chat, type ChatData, type ConnectorInfo, type McpServerInfo, type Me, type Message, type ModelInfo, type Part, type ProjectSummary, type StreamEvent, type Activity, type ToolPart, type AttachmentIn, type CloudInfo, type ScheduleInfo, type QueuedItem, type QueueInfo, type QueueChange } from '../api'
 import { CopyButton, Dialog, hostOf, Markdown } from '../ui'
 import { CloudMenu } from '../components/CloudMenu'
@@ -178,7 +178,7 @@ export function ChatPage({ me }: { me: Me }) {
   const location = useLocation()
   const qc = useQueryClient()
   const models = useQuery({ queryKey: ['models'], queryFn: () => api.get<ModelInfo[]>('/models') })
-  const data = useQuery({ queryKey: ['chat', id], queryFn: () => api.get<ChatData>(`/chats/${id}`), enabled: !!id, staleTime: Infinity, gcTime: 0 })
+  const data = useQuery({ queryKey: ['chat', id], queryFn: () => openChat(id!, me.user?.id ?? ''), enabled: !!id, staleTime: Infinity, gcTime: 0 })
 
   const [messages, setMessages] = useState<Record<string, Message>>({})
   const [leafId, setLeafId] = useState<string | null>(null)
@@ -257,6 +257,10 @@ export function ChatPage({ me }: { me: Me }) {
     if (id) api.patch(`/chats/${id}`, { settings: { cloudEnv: env } }).catch((e) => setError(e instanceof Error ? e.message : String(e)))
   }
   const loadedFor = useRef<string | null>(null)
+  /** as of when the messages here are the server's: only what changed since is loaded again */
+  const syncedAt = useRef<string | undefined>(undefined)
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
   const threadRef = useRef<HTMLDivElement>(null)
   /** whether the thread follows its end (the reader didn't scroll up) */
   const stick = useRef(true)
@@ -328,6 +332,7 @@ export function ChatPage({ me }: { me: Me }) {
     setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
     setScheduleFor(c.settings.schedule ? { chat: c.id, s: c.settings.schedule } : null)
     if (!fresh) return
+    syncedAt.current = fresh.syncedAt
     setQueue(fresh.queue)
     for (const live of fresh.live) follow(live)
     markRead(c.id)
@@ -487,18 +492,32 @@ export function ChatPage({ me }: { me: Me }) {
     }, ms)
   }
 
+  /** The shown chat from the server again (what changed since it was last loaded). */
+  const loadAgain = (chatId: string) => fetchChat(chatId, Object.values(messagesRef.current), syncedAt.current)
+
+  /** Puts a chat loaded again into the page; answers being read right now keep their own state. */
+  function takeIn(d: ChatData) {
+    // (decided now: `follow` adds the answers it reads before the update runs)
+    const was = messagesRef.current
+    const skipped = d.messages.some((m) => following.current.has(m.id) && was[m.id] !== m)
+    const changed = d.messages.filter((m) => !following.current.has(m.id) && was[m.id] !== m)
+    if (changed.length) setMessages((ms) => ({ ...ms, ...Object.fromEntries(changed.map((m) => [m.id, m])) }))
+    // what was left out has to be sent again, should its stream not bring it
+    if (!skipped) syncedAt.current = d.syncedAt
+  }
+
   async function reconnect() {
     const chatId = shownId.current
     if (!brokeOff.current || !chatId) return
     // in the background or offline: the page's `visibilitychange` / `online` tries again
     if (document.visibilityState !== 'visible' || !navigator.onLine) return
     try {
-      const d = await api.get<ChatData>(`/chats/${chatId}`)
+      const d = await loadAgain(chatId)
       if (shownId.current !== chatId) return
       brokeOff.current = false
       setError(null)
       // answers being read right now keep their own state
-      setMessages((ms) => ({ ...ms, ...Object.fromEntries(d.messages.filter((m) => !following.current.has(m.id)).map((m) => [m.id, m])) }))
+      takeIn(d)
       setLeafId(d.chat.leafId)
       for (const live of d.live) follow(live)
     } catch (e) {
@@ -807,7 +826,7 @@ export function ChatPage({ me }: { me: Me }) {
   async function pickUp() {
     const chatId = id
     if (!chatId) return
-    const d = await api.get<ChatData>(`/chats/${chatId}`)
+    const d = await loadAgain(chatId)
     if (shownId.current !== chatId) return
     const c = d.chat
     setContinueFor(c.settings.continueUntil ? { chat: c.id, until: c.settings.continueUntil } : null)
@@ -815,9 +834,7 @@ export function ChatPage({ me }: { me: Me }) {
     setQueue(d.queue)
     // (an answer it started may be done already)
     if (!d.live.length && c.leafId === leafRef.current) return
-    // (decided now: `follow` below adds the answers it reads before the update runs)
-    const loaded = Object.fromEntries(d.messages.filter((m) => !following.current.has(m.id)).map((m) => [m.id, m]))
-    setMessages((ms) => ({ ...ms, ...loaded }))
+    takeIn(d)
     setLeafId(c.leafId)
     stick.current = true
     for (const live of d.live) follow(live)
@@ -860,7 +877,7 @@ export function ChatPage({ me }: { me: Me }) {
   keepRef.current = () => {
     const row = chatRow.current
     if (!id || !userId || !row || loadedFor.current !== id || !Object.keys(messages).length) return
-    keepChat(userId, { chat: { ...row.chat, title, leafId }, project: row.project, parent: row.parent, messages: Object.values(messages), live: [] })
+    keepChat(userId, { chat: { ...row.chat, title, leafId }, project: row.project, parent: row.parent, messages: Object.values(messages), live: [], syncedAt: syncedAt.current })
   }
   useEffect(() => {
     if (!busy) keepRef.current()

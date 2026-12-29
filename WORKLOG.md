@@ -1083,3 +1083,14 @@ Server side of the design "running and sharing local model servers" (app side: A
   card and the settings page in Chromium. Unit tests of the list and the parameters. fmt, clippy, tests.
 - Not verified: how well real models choose; agents under a Claude Code model (its own sub-agents inside an answer are unchanged).
   `message_agent` can't change the model or effort. The Android and Desktop apps don't show them on their cards.
+
+## 2026-12-29: the web app loads only what changed of a chat
+
+- The web app showed its kept copy of a chat (`chatCache.ts`) but loaded the whole chat again behind it, and nothing could be sent
+  until that was there. Now it asks with `?since=` as the Android app does (`openChat` / `fetchChat`): also when it reconnects, and
+  when it polls for what `/continue`, a schedule or the queue started (before: the whole chat every 1 to 20 s).
+- Without a copy (first time in a browser, not among the last 30 chats, a copy from before this change), or when a message is missing
+  after putting both together, the whole chat is loaded as before.
+- `ids` of `GET /chats/{id}?since=` comes in the messages' order.
+- Verified in Chromium at 20 Mbit/s with a 17 MB chat (204 messages): 3.3 s and 5.1 MB before and at first opening, then 0.4 s and 4 KB;
+  an edited, a new and a removed message; polling with `/continue`. Not verified: reconnecting after a broken stream. No automated test.
